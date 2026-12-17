@@ -13,6 +13,7 @@ import (
 
 	"github.com/go-i2p/go-sam-bridge/lib/bridge"
 	"github.com/go-i2p/go-sam-bridge/lib/datagram"
+	"github.com/go-i2p/go-sam-bridge/lib/i2cp"
 )
 
 // Lifecycle defines the interface for controlling a Bridge.
@@ -64,12 +65,21 @@ func New(opts ...Option) (*Bridge, error) {
 
 	deps := newDependencies(cfg)
 
-	server, err := createServer(cfg, deps)
+	embeddedRouter, err := createEmbeddedRouter(cfg)
 	if err != nil {
 		return nil, err
 	}
 
-	embeddedRouter, err := createEmbeddedRouter(cfg)
+	// The SAM bridge inherently needs an I2CP session to survive. When an
+	// embedded router is started, always configure an I2CP client for the SAM
+	// API to use so sessions get I2CP transports once the router is ready.
+	if embeddedRouter != nil {
+		if err := ensureEmbeddedI2CP(cfg, deps); err != nil {
+			return nil, err
+		}
+	}
+
+	server, err := createServer(cfg, deps)
 	if err != nil {
 		return nil, err
 	}
@@ -151,6 +161,32 @@ func createEmbeddedRouter(cfg *Config) (embedded.EmbeddedRouter, error) {
 	return router, nil
 }
 
+// ensureEmbeddedI2CP configures an I2CP client and session provider for the
+// SAM API when an embedded router is used. The SAM bridge inherently needs an
+// I2CP session to survive, so the embedded router must always have a
+// corresponding I2CP client configured for the bridge to use.
+//
+// The client is created here (unconnected) and connected lazily once the
+// embedded router's I2CP port is up (see Bridge.startEmbeddedRouter).
+// Existing user-provided I2CPClient/I2CPProvider values are preserved.
+func ensureEmbeddedI2CP(cfg *Config, deps *Dependencies) error {
+	if cfg.I2CPClient == nil {
+		cfg.I2CPClient = i2cp.NewClient(&i2cp.ClientConfig{
+			RouterAddr:     cfg.I2CPAddr,
+			Username:       cfg.I2CPUsername,
+			Password:       cfg.I2CPPassword,
+			ConnectTimeout: cfg.EmbeddedRouterTimeout,
+			SessionTimeout: cfg.EmbeddedRouterTimeout,
+		})
+		deps.I2CPClient = cfg.I2CPClient
+	}
+	if cfg.I2CPProvider == nil {
+		cfg.I2CPProvider = newClientI2CPProviderAdapter(cfg.I2CPClient)
+		deps.I2CPProvider = cfg.I2CPProvider
+	}
+	return nil
+}
+
 // Start begins serving SAM connections.
 // The context is used for cancellation - when cancelled, the bridge stops.
 // This method is non-blocking and returns immediately after starting.
@@ -206,7 +242,31 @@ func (b *Bridge) startEmbeddedRouter() error {
 		time.Sleep(500 * time.Millisecond)
 	}
 
+	// The embedded router's I2CP port is up: connect the I2CP client that was
+	// configured for the SAM API so sessions get I2CP transports.
+	if err := b.connectEmbeddedI2CP(); err != nil {
+		return err
+	}
+
 	b.deps.Logger.WithFields(logger.Fields{"pkg": "embedding", "func": "Bridge.startEmbeddedRouter"}).Info("Embedded router started")
+	return nil
+}
+
+// connectEmbeddedI2CP connects the bridge's I2CP client to the embedded
+// router. It is a no-op when no I2CP client is configured or already
+// connected.
+func (b *Bridge) connectEmbeddedI2CP() error {
+	client := b.deps.I2CPClient
+	if client == nil || client.IsConnected() {
+		return nil
+	}
+
+	if err := client.Connect(context.Background()); err != nil {
+		b.deps.Logger.WithFields(logger.Fields{"pkg": "embedding", "func": "Bridge.connectEmbeddedI2CP"}).WithError(err).Warn("Failed to connect I2CP client to embedded router")
+		return fmt.Errorf("failed to connect I2CP client to embedded router: %w", err)
+	}
+
+	b.deps.Logger.WithFields(logger.Fields{"pkg": "embedding", "func": "Bridge.connectEmbeddedI2CP", "addr": b.config.I2CPAddr}).Info("Connected I2CP client to embedded router")
 	return nil
 }
 
@@ -318,6 +378,13 @@ func (b *Bridge) Stop(ctx context.Context) error {
 		}
 
 		b.deps.Logger.WithFields(logger.Fields{"pkg": "embedding", "func": "Bridge.Stop"}).Info("SAM bridge stopped")
+
+		// Close the I2CP client if the bridge created it for the embedded router
+		if b.deps.I2CPClient != nil && b.embeddedRouter != nil {
+			if err := b.deps.I2CPClient.Close(); err != nil {
+				b.deps.Logger.WithFields(logger.Fields{"pkg": "embedding", "func": "Bridge.Stop"}).WithError(err).Warn("Error closing I2CP client")
+			}
+		}
 
 		// Stop embedded router if we started one
 		if b.embeddedRouter != nil {

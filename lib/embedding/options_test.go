@@ -66,6 +66,45 @@ func TestWithI2CPProvider(t *testing.T) {
 	}
 }
 
+func TestEnsureEmbeddedI2CP(t *testing.T) {
+	cfg := DefaultConfig()
+	cfg.I2CPAddr = "127.0.0.1:17654"
+	deps := newDependencies(cfg)
+
+	if err := ensureEmbeddedI2CP(cfg, deps); err != nil {
+		t.Fatalf("ensureEmbeddedI2CP() error = %v", err)
+	}
+
+	if cfg.I2CPClient == nil {
+		t.Fatal("I2CPClient should be configured for the embedded router")
+	}
+	if deps.I2CPClient != cfg.I2CPClient {
+		t.Error("Dependencies I2CPClient should match config")
+	}
+	if cfg.I2CPProvider == nil {
+		t.Fatal("I2CPProvider should be configured for the embedded router")
+	}
+	if deps.I2CPProvider != cfg.I2CPProvider {
+		t.Error("Dependencies I2CPProvider should match config")
+	}
+	if _, ok := cfg.I2CPProvider.(*clientI2CPProviderAdapter); !ok {
+		t.Errorf("I2CPProvider should be a clientI2CPProviderAdapter, got %T", cfg.I2CPProvider)
+	}
+
+	// Calling again must preserve existing client/provider.
+	client := cfg.I2CPClient
+	provider := cfg.I2CPProvider
+	if err := ensureEmbeddedI2CP(cfg, deps); err != nil {
+		t.Fatalf("ensureEmbeddedI2CP() second call error = %v", err)
+	}
+	if cfg.I2CPClient != client {
+		t.Error("existing I2CPClient should be preserved")
+	}
+	if cfg.I2CPProvider != provider {
+		t.Error("existing I2CPProvider should be preserved")
+	}
+}
+
 func TestWithLogger(t *testing.T) {
 	cfg := DefaultConfig()
 	log := logger.GetGoI2PLogger()

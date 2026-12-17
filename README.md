@@ -32,7 +32,7 @@ Unlike other SAM implementations that require a separate I2P router, `go-sam-bri
 
 > **Note for binary users:** The `sam-bridge` binary currently requires a running I2P/I2CP daemon (`routers` port 7654). Automatic embedded-router fallback is available only via the library API (`lib/embedding`). Start `i2pd` or Java I2P first, then run `sam-bridge`.
 
-When using the library API, `go-sam-bridge` checks whether the I2CP port (7654) is available (no process listening). If the port is occupied, it assumes an I2P router is present and connects to it. If the port is free, an embedded router is started automatically.
+When using the library API, `go-sam-bridge` checks whether the I2CP port (7654) is available (no process listening). If the port is occupied, it assumes an I2P router is present and connects to it. If the port is free, an embedded router is started automatically. Because the SAM bridge inherently needs an I2CP session to survive, the embedded-router mode always configures an I2CP client and session provider for the SAM API: the client connects to the embedded router as soon as its I2CP port is up, so SAM sessions get I2CP transports (streams, datagrams, naming) without any extra wiring.
 
 ## Status
 
