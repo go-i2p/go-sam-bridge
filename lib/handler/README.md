@@ -26,6 +26,10 @@ file implements RAW SEND and RAW RECEIVED handling per SAM 3.1-3.3.
 
 Package handler implements SAM command handlers per SAMv3.md specification.
 
+Package handler implements SAM command handlers per SAMv3.md specification. This
+file contains option parsing functions for SESSION CREATE and SESSION ADD
+commands, extracted from session.go to improve maintainability.
+
 Package handler implements SAM command handlers per SAMv3.md specification.
 
 Package handler implements SAM command handlers per SAMv3.md specification.
@@ -33,9 +37,15 @@ Package handler implements SAM command handlers per SAMv3.md specification.
 ## Usage
 
 ```go
-const DefaultResolveTimeout = 30 * time.Second
+const DefaultResolveTimeout = 6 * time.Minute
 ```
-DefaultResolveTimeout is the default timeout for destination resolution.
+DefaultResolveTimeout is the default end-to-end timeout for destination
+resolution.
+
+It must exceed the resolver's session-activation budget
+(i2cp.DefaultSessionWait, 5 minutes): the handler builds the context that bounds
+the whole lookup, so a shorter value here would silently clip the wait a cold
+router needs.
 
 ```go
 const DefaultTunnelBuildTimeout = 60 * time.Second
@@ -43,6 +53,19 @@ const DefaultTunnelBuildTimeout = 60 * time.Second
 DefaultTunnelBuildTimeout is the default timeout for tunnel building. Per
 SAMv3.md: "the router builds tunnels before responding with SESSION STATUS. This
 could take several seconds."
+
+```go
+var ErrRouterNotReady = errors.New("router not ready")
+```
+ErrRouterNotReady is returned by a DestinationResolver when the lookup could not
+even be attempted because the router cannot serve it yet — typically because no
+I2CP session (and therefore no client tunnels) is active.
+
+Resolvers must wrap this sentinel (fmt.Errorf("...: %w", ErrRouterNotReady)) so
+the NAMING handler can answer with a distinct, retryable result instead of a
+generic KEY_NOT_FOUND. Cold embedded routers take minutes to become usable; a
+name that is genuinely absent and a name the router could not look up yet are
+different answers, and clients cache KEY_NOT_FOUND.
 
 #### func  FormatDatagramForward
 
@@ -130,15 +153,16 @@ Returns the formatted response line (without the data payload).
 func RegisterAuthHandlers(router *Router, manager AuthManager)
 ```
 RegisterAuthHandlers registers the AUTH handler with a router. All AUTH actions
-(ENABLE, DISABLE, ADD, REMOVE) use the same handler.
+(ENABLE, DISABLE, ADD, REMOVE, LIST) use the same handler.
 
 #### func  RegisterDatagramHandler
 
 ```go
 func RegisterDatagramHandler(router *Router)
 ```
-RegisterDatagramHandler registers the DATAGRAM handler with the router. This
-should be called during server initialization to enable DATAGRAM commands.
+RegisterDatagramHandler registers DATAGRAM, DATAGRAM2, and DATAGRAM3 handlers
+with the router per SAM 3.0-3.3 specification. This should be called during
+server initialization to enable all datagram commands.
 
 #### func  RegisterHelpHandler
 
@@ -233,6 +257,10 @@ type AuthManager interface {
 
 	// HasUser returns true if the username exists.
 	HasUser(username string) bool
+
+	// ListUsers returns a sorted slice of all registered usernames.
+	// Per Java I2P reference implementation, this supports AUTH LIST command.
+	ListUsers() []string
 }
 ```
 
@@ -248,6 +276,12 @@ Per SAM 3.2, AUTH commands allow runtime configuration of authentication.
 type Context struct {
 	// Conn is the client connection.
 	Conn net.Conn
+
+	// StreamConn is the I2P stream connection after STREAM CONNECT/ACCEPT.
+	// Per SAMv3.md: "all remaining data passing through the current socket
+	// is forwarded from and to the connected I2P destination peer."
+	// Nil until STREAM CONNECT or STREAM ACCEPT succeeds.
+	StreamConn net.Conn
 
 	// Session is the bound session, if any.
 	// Nil until SESSION CREATE succeeds on this connection.
@@ -269,6 +303,10 @@ type Context struct {
 
 	// Ctx is the request context for cancellation and timeouts.
 	Ctx context.Context
+
+	// ForwardListeners holds listeners created by STREAM FORWARD.
+	// Closed when the SAM connection is torn down to stop all forwarding loops.
+	ForwardListeners []net.Listener
 }
 ```
 
@@ -282,12 +320,46 @@ func NewContext(conn net.Conn, registry session.Registry) *Context
 ```
 NewContext creates a new handler context with the given connection.
 
+#### func (*Context) AddForwardListener
+
+```go
+func (c *Context) AddForwardListener(l net.Listener)
+```
+AddForwardListener registers a listener created by STREAM FORWARD. All
+registered listeners are closed by CloseForwardListeners when the SAM connection
+ends, preventing goroutine and file-descriptor leaks.
+
 #### func (*Context) BindSession
 
 ```go
 func (c *Context) BindSession(s session.Session)
 ```
 BindSession binds a session to this connection context.
+
+#### func (*Context) CloseForwardListeners
+
+```go
+func (c *Context) CloseForwardListeners()
+```
+CloseForwardListeners closes all listeners registered via AddForwardListener.
+Must be called when the SAM client connection closes.
+
+#### func (*Context) ForwardData
+
+```go
+func (c *Context) ForwardData(i2pConn net.Conn) error
+```
+ForwardData performs bidirectional data forwarding between the control socket
+(Conn) and the I2P stream connection (i2pConn). This function runs until either
+connection is closed or encounters an error.
+
+#### func (*Context) HasStreamConn
+
+```go
+func (c *Context) HasStreamConn() bool
+```
+HasStreamConn returns true if a stream connection is set. When true, the bridge
+should start bidirectional data forwarding.
 
 #### func (*Context) RemoteAddr
 
@@ -296,6 +368,56 @@ func (c *Context) RemoteAddr() string
 ```
 RemoteAddr returns the remote address of the client connection. Returns empty
 string if connection is nil.
+
+#### func (*Context) SetStreamConn
+
+```go
+func (c *Context) SetStreamConn(conn net.Conn)
+```
+SetStreamConn sets the I2P stream connection for data forwarding. Called after
+successful STREAM CONNECT or STREAM ACCEPT.
+
+#### func (*Context) StartDatagramReceiver
+
+```go
+func (c *Context) StartDatagramReceiver()
+```
+StartDatagramReceiver starts a goroutine that reads from the session's Receive
+channel and writes DATAGRAM RECEIVED messages to the control socket.
+
+Per SAMv3.md: "When a datagram arrives, the bridge delivers it to the client
+via: <- DATAGRAM RECEIVED DESTINATION=$dest SIZE=$numBytes FROM_PORT=nnn
+TO_PORT=nnn \n [$numBytes of data]"
+
+This should be called after SESSION CREATE for DATAGRAM sessions when not using
+UDP forwarding (no PORT option).
+
+#### func (*Context) StartForwarding
+
+```go
+func (c *Context) StartForwarding()
+```
+StartForwarding starts bidirectional data forwarding between the control socket
+and the I2P stream connection. Per SAMv3.md: "all remaining data passing through
+the current socket is forwarded from and to the connected I2P destination peer."
+
+This method is called after STREAM CONNECT or STREAM ACCEPT succeeds. It spawns
+a background goroutine to perform the forwarding.
+
+#### func (*Context) StartRawReceiver
+
+```go
+func (c *Context) StartRawReceiver()
+```
+StartRawReceiver starts a goroutine that reads from the session's Receive
+channel and writes RAW RECEIVED messages to the control socket.
+
+Per SAMv3.md: "When a raw datagram arrives, the bridge delivers it to the client
+via: <- RAW RECEIVED SIZE=$numBytes FROM_PORT=nnn TO_PORT=nnn PROTOCOL=nnn \n
+[$numBytes of data]"
+
+This should be called after SESSION CREATE for RAW sessions when not using UDP
+forwarding (no PORT option).
 
 #### func (*Context) UnbindSession
 
@@ -314,7 +436,8 @@ WithContext returns a copy of the Context with the given context.Context.
 #### type DatagramHandler
 
 ```go
-type DatagramHandler struct{}
+type DatagramHandler struct {
+}
 ```
 
 DatagramHandler handles DATAGRAM SEND commands per SAM 3.0-3.3 specification.
@@ -330,12 +453,29 @@ Per SAMv3.md:
     - SAM 3.3 adds SEND_TAGS, TAG_THRESHOLD, EXPIRES, SEND_LEASESET options
     - Does not support ID parameter (sends to most recently created DATAGRAM session)
 
+#### func  NewDatagram2Handler
+
+```go
+func NewDatagram2Handler() *DatagramHandler
+```
+NewDatagram2Handler creates a new DATAGRAM2 command handler for STYLE=DATAGRAM2
+sessions.
+
+#### func  NewDatagram3Handler
+
+```go
+func NewDatagram3Handler() *DatagramHandler
+```
+NewDatagram3Handler creates a new DATAGRAM3 command handler for STYLE=DATAGRAM3
+sessions.
+
 #### func  NewDatagramHandler
 
 ```go
 func NewDatagramHandler() *DatagramHandler
 ```
-NewDatagramHandler creates a new DATAGRAM command handler.
+NewDatagramHandler creates a new DATAGRAM command handler for STYLE=DATAGRAM
+sessions.
 
 #### func (*DatagramHandler) Handle
 
@@ -579,6 +719,11 @@ NamingHandler handles NAMING LOOKUP commands per SAM 3.0-3.3. Resolves I2P
 hostnames, .b32.i2p addresses, and special names like ME. As of API 0.9.66,
 supports OPTIONS=true for leaseset option queries.
 
+NOTE: B33 blinded destination resolution (.b32.i2p addresses with extended 55-60
+character base32 prefixes) is delegated to go-i2cp without dedicated decode or
+blinding-factor extraction logic. B33 support depends on go-i2cp router-level
+handling, which is currently unverified.
+
 #### func  NewNamingHandler
 
 ```go
@@ -629,8 +774,10 @@ If not set, OPTIONS=true lookups will fail with I2P_ERROR.
 ```go
 func (h *NamingHandler) SetResolveTimeout(timeout time.Duration)
 ```
-SetResolveTimeout sets the timeout for destination resolution. Default is 30
-seconds per I2CP HostLookupMessage recommendations.
+SetResolveTimeout sets the end-to-end timeout for destination resolution.
+Default is DefaultResolveTimeout, which is deliberately long enough to cover a
+cold router's session-activation wait. Setting it below that budget clips the
+wait and reintroduces early-run lookup failures.
 
 #### type PingHandler
 
@@ -1077,6 +1224,16 @@ Per SAMv3.md: When SSL=true, the connection to the local host uses TLS.
 func (f *StreamingForwarder) RegisterManager(sessionID string, manager StreamManager)
 ```
 RegisterManager registers a StreamManager for a session.
+
+#### func (*StreamingForwarder) SetTLSClientConfig
+
+```go
+func (f *StreamingForwarder) SetTLSClientConfig(cfg *tls.Config)
+```
+SetTLSClientConfig sets the TLS configuration for SSL STREAM FORWARD
+connections. Pass a config with a custom CA pool for targets using self-signed
+certificates. When not set, the default system CA pool is used (certificate
+verification enabled).
 
 #### func (*StreamingForwarder) UnregisterManager
 

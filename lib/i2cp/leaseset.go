@@ -28,6 +28,22 @@ type LeasesetAdapter struct {
 // DefaultLeasesetLookupTimeout is the default timeout for leaseset lookups.
 const DefaultLeasesetLookupTimeout = 30 * time.Second
 
+// DefaultLookupTimeout is the default router-side HostLookup query timeout for
+// destination resolution.
+const DefaultLookupTimeout = 30 * time.Second
+
+// DefaultSessionWait is how long a destination lookup waits for an active I2CP
+// session before reporting handler.ErrRouterNotReady.
+//
+// An embedded router needs minutes before it has tunnels, and a SAM client's
+// first NAMING LOOKUP routinely arrives long before that. A 30 s budget was
+// shorter than the thing it was waiting for, so every early lookup failed.
+const DefaultSessionWait = 5 * time.Minute
+
+// DefaultSessionPollInterval is how often a waiting destination lookup re-checks
+// for an active I2CP session.
+const DefaultSessionPollInterval = 500 * time.Millisecond
+
 // NewLeasesetAdapter creates a new LeasesetAdapter for the given I2CP session.
 // The adapter uses the session's underlying go-i2cp session for destination lookups.
 func NewLeasesetAdapter(session *I2CPSession) (*LeasesetAdapter, error) {
@@ -142,36 +158,84 @@ var _ handler.DestinationResolver = (*DestinationResolverAdapter)(nil)
 //
 // This adapter is useful for NAMING LOOKUP commands that may occur before or after
 // specific session creation.
+//
+// A lookup needs an active I2CP session because the HostLookupMessage is sent over
+// one. On a cold router that can take minutes, so Resolve waits for a session
+// (up to sessionWait) instead of failing immediately, and reports
+// handler.ErrRouterNotReady when the wait expires. Callers that need names the
+// router already knows without a network query should consult a
+// HostsTxtDestinationResolver first.
 type ClientDestinationResolverAdapter struct {
-	client  *Client
-	timeout time.Duration
+	client      *Client
+	timeout     time.Duration
+	sessionWait time.Duration
+	sessionPoll time.Duration
 }
 
 // NewClientDestinationResolverAdapter creates a DestinationResolver adapter using the I2CP client.
+//
+// timeout bounds the router-side HostLookup query; sessionWait bounds how long
+// to wait for an active I2CP session. Pass 0 for either to use the default.
 func NewClientDestinationResolverAdapter(client *Client, timeout time.Duration) (*ClientDestinationResolverAdapter, error) {
 	if client == nil {
 		return nil, fmt.Errorf("client cannot be nil")
 	}
 	return &ClientDestinationResolverAdapter{
-		client:  client,
-		timeout: timeout,
+		client:      client,
+		timeout:     normalizePositive(timeout, DefaultLookupTimeout),
+		sessionWait: DefaultSessionWait,
+		sessionPoll: DefaultSessionPollInterval,
 	}, nil
+}
+
+// SetTimeout sets the router-side HostLookup query timeout.
+func (a *ClientDestinationResolverAdapter) SetTimeout(timeout time.Duration) {
+	a.timeout = normalizePositive(timeout, DefaultLookupTimeout)
+}
+
+// SetSessionWait sets how long Resolve waits for an active I2CP session before
+// reporting handler.ErrRouterNotReady. Pass 0 to restore the default.
+func (a *ClientDestinationResolverAdapter) SetSessionWait(wait time.Duration) {
+	a.sessionWait = normalizePositive(wait, DefaultSessionWait)
+}
+
+// SetSessionPollInterval sets how often Resolve re-checks for an active session.
+func (a *ClientDestinationResolverAdapter) SetSessionPollInterval(interval time.Duration) {
+	a.sessionPoll = normalizePositive(interval, DefaultSessionPollInterval)
+}
+
+// normalizePositive returns d when it is a usable duration, otherwise def.
+func normalizePositive(d, def time.Duration) time.Duration {
+	if d > 0 {
+		return d
+	}
+	return def
 }
 
 // Resolve looks up an I2P destination by name using any available session.
 // Implements handler.DestinationResolver interface.
+//
+// Returns an error wrapping handler.ErrRouterNotReady when no session became
+// available in time, so the SAM layer can answer with a retryable error rather
+// than a not-found the client would cache.
 func (a *ClientDestinationResolverAdapter) Resolve(ctx context.Context, name string) (string, error) {
 	if a.client == nil {
 		return "", fmt.Errorf("client not available")
 	}
 
-	// Get the first available session for lookup
-	session := a.client.GetFirstSession()
-	if session == nil {
-		return "", fmt.Errorf("no active session available for lookup")
+	session, err := a.waitForSession(ctx, name)
+	if err != nil {
+		return "", err
 	}
 
-	dest, err := session.LookupDestinationSync(ctx, name, a.timeout)
+	// Bound the router query itself by the lookup timeout, independent of the
+	// (longer) end-to-end budget the handler applied for the session wait.
+	// Without this, a router that accepts the HostLookup but never replies
+	// would stall for the full resolve timeout.
+	lookupCtx, cancelLookup := context.WithTimeout(ctx, a.timeout)
+	defer cancelLookup()
+
+	dest, err := session.LookupDestinationSync(lookupCtx, name, a.timeout)
 	if err != nil {
 		return "", err
 	}
@@ -181,6 +245,61 @@ func (a *ClientDestinationResolverAdapter) Resolve(ctx context.Context, name str
 	}
 
 	return dest.Base64(), nil
+}
+
+// waitForSession returns the first I2CP session whose underlying go-i2cp
+// session is established, waiting up to the configured session budget.
+//
+// The budget is bounded by ctx: a caller that passes a tighter deadline gets
+// that deadline honoured.
+func (a *ClientDestinationResolverAdapter) waitForSession(ctx context.Context, name string) (*I2CPSession, error) {
+	// Without a router connection no session can appear, and waiting would
+	// just stall the request. Report the retryable condition immediately.
+	if !a.client.IsConnected() {
+		return nil, fmt.Errorf("%w: not connected to I2P router for lookup of %s", handler.ErrRouterNotReady, name)
+	}
+
+	wait := a.sessionWait
+	if wait <= 0 {
+		wait = DefaultSessionWait
+	}
+	poll := a.sessionPoll
+	if poll <= 0 {
+		poll = DefaultSessionPollInterval
+	}
+
+	deadline := time.NewTimer(wait)
+	defer deadline.Stop()
+
+	for {
+		if sess := a.activeSession(); sess != nil {
+			return sess, nil
+		}
+		if ctx.Err() != nil {
+			return nil, fmt.Errorf("%w: no active session available for lookup of %s: %v", handler.ErrRouterNotReady, name, ctx.Err())
+		}
+
+		select {
+		case <-deadline.C:
+			return nil, fmt.Errorf("%w: no active session available for lookup of %s within %s", handler.ErrRouterNotReady, name, wait)
+		case <-ctx.Done():
+			return nil, fmt.Errorf("%w: no active session available for lookup of %s: %v", handler.ErrRouterNotReady, name, ctx.Err())
+		case <-time.After(poll):
+		}
+	}
+}
+
+// activeSession returns a registered session with an established underlying
+// I2CP session, or nil if none is ready.
+func (a *ClientDestinationResolverAdapter) activeSession() *I2CPSession {
+	sess := a.client.GetFirstSession()
+	if sess == nil {
+		return nil
+	}
+	if sess.Session() == nil {
+		return nil
+	}
+	return sess
 }
 
 // Compile-time check that ClientDestinationResolverAdapter implements handler.DestinationResolver.

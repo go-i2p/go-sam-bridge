@@ -2,6 +2,7 @@ package handler
 
 import (
 	"context"
+	"fmt"
 	"strings"
 	"testing"
 	"time"
@@ -9,6 +10,53 @@ import (
 	"github.com/go-i2p/go-sam-bridge/lib/protocol"
 	"github.com/go-i2p/go-sam-bridge/lib/session"
 )
+
+// TestNamingHandler_RouterNotReadyIsDistinctFromNotFound verifies that a
+// resolver reporting ErrRouterNotReady yields a retryable I2P_ERROR with a
+// "retry later" message, not a KEY_NOT_FOUND that clients would cache for a
+// name that becomes resolvable once the router has tunnels.
+func TestNamingHandler_RouterNotReadyIsDistinctFromNotFound(t *testing.T) {
+	h := NewNamingHandler(&mockManager{})
+	h.SetDestinationResolver(&mockDestinationResolver{
+		err: fmt.Errorf("no active session available: %w", ErrRouterNotReady),
+	})
+
+	ctx := NewContext(&mockConn{}, nil)
+	cmd := &protocol.Command{Verb: "NAMING", Action: "LOOKUP", Options: map[string]string{"NAME": "i2p-projekt.i2p"}}
+
+	resp, err := h.Handle(ctx, cmd)
+	if err != nil {
+		t.Fatalf("Handle() error = %v", err)
+	}
+	got := resp.String()
+	if !strings.Contains(got, "RESULT=I2P_ERROR") {
+		t.Errorf("Handle() = %q, want RESULT=I2P_ERROR", got)
+	}
+	if !strings.Contains(got, "retry later") {
+		t.Errorf("Handle() = %q, want a retry-later MESSAGE", got)
+	}
+	if strings.Contains(got, "RESULT=KEY_NOT_FOUND") {
+		t.Errorf("Handle() = %q, must not be KEY_NOT_FOUND (clients cache that)", got)
+	}
+}
+
+// TestNamingHandler_GenuineMissIsNotFound verifies the opposite: a resolver
+// that looked the name up and did not find it still answers KEY_NOT_FOUND.
+func TestNamingHandler_GenuineMissIsNotFound(t *testing.T) {
+	h := NewNamingHandler(&mockManager{})
+	h.SetDestinationResolver(&mockDestinationResolver{destinations: map[string]string{}})
+
+	ctx := NewContext(&mockConn{}, nil)
+	cmd := &protocol.Command{Verb: "NAMING", Action: "LOOKUP", Options: map[string]string{"NAME": "absent.i2p"}}
+
+	resp, err := h.Handle(ctx, cmd)
+	if err != nil {
+		t.Fatalf("Handle() error = %v", err)
+	}
+	if !strings.Contains(resp.String(), "RESULT=KEY_NOT_FOUND") {
+		t.Errorf("Handle() = %q, want RESULT=KEY_NOT_FOUND", resp.String())
+	}
+}
 
 func TestNamingHandler_Handle(t *testing.T) {
 	tests := []struct {

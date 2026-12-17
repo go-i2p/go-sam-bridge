@@ -1,6 +1,8 @@
 package embedding
 
 import (
+	"time"
+
 	"github.com/go-i2p/go-sam-bridge/lib/destination"
 	"github.com/go-i2p/go-sam-bridge/lib/handler"
 	"github.com/go-i2p/go-sam-bridge/lib/i2cp"
@@ -30,6 +32,19 @@ type Dependencies struct {
 	// and DatagramConns for DATAGRAM/RAW/DATAGRAM2/DATAGRAM3 sessions.
 	I2CPClient *i2cp.Client
 
+	// NamingHosts is the local hosts.txt table consulted before any network
+	// lookup for NAMING LOOKUP. Nil means "load the bundled default table".
+	NamingHosts *i2cp.HostsTxtDestinationResolver
+
+	// NamingResolveTimeout bounds a whole NAMING LOOKUP. Zero uses
+	// handler.DefaultResolveTimeout.
+	NamingResolveTimeout time.Duration
+
+	// NamingSessionWait bounds how long NAMING LOOKUP waits for an active I2CP
+	// session before reporting the router as not ready. Zero uses
+	// i2cp.DefaultSessionWait.
+	NamingSessionWait time.Duration
+
 	// DatagramPort is the local UDP port for datagram sessions (default 7655).
 	DatagramPort int
 
@@ -41,13 +56,16 @@ type Dependencies struct {
 // It initializes any nil dependencies with their default implementations.
 func newDependencies(cfg *Config) *Dependencies {
 	deps := &Dependencies{
-		Registry:     cfg.Registry,
-		I2CPProvider: cfg.I2CPProvider,
-		DestManager:  destination.NewManager(),
-		DestResolver: cfg.DestinationResolver,
-		I2CPClient:   cfg.I2CPClient,
-		DatagramPort: cfg.DatagramPort,
-		Logger:       cfg.Logger,
+		Registry:             cfg.Registry,
+		I2CPProvider:         cfg.I2CPProvider,
+		DestManager:          destination.NewManager(),
+		DestResolver:         cfg.DestinationResolver,
+		I2CPClient:           cfg.I2CPClient,
+		NamingHosts:          cfg.NamingHosts,
+		NamingResolveTimeout: cfg.NamingResolveTimeout,
+		NamingSessionWait:    cfg.NamingSessionWait,
+		DatagramPort:         cfg.DatagramPort,
+		Logger:               cfg.Logger,
 	}
 
 	// Create default registry if not provided

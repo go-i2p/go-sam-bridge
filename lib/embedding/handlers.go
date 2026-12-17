@@ -45,15 +45,7 @@ func DefaultHandlerRegistrar() HandlerRegistrarFunc {
 
 		// Create NAMING handler early so session callback can wire leaseset provider
 		namingHandler := handler.NewNamingHandler(deps.DestManager)
-		if deps.DestResolver != nil {
-			namingHandler.SetDestinationResolver(deps.DestResolver)
-		} else if deps.I2CPClient != nil {
-			// Auto-create resolver from I2CP client when available (Gap 9)
-			if resolver, err := i2cp.NewClientDestinationResolverAdapter(deps.I2CPClient, 0); err == nil {
-				namingHandler.SetDestinationResolver(resolver)
-				log.Debug("Auto-wired I2CP destination resolver to NAMING handler")
-			}
-		}
+		wireNamingResolver(namingHandler, deps)
 
 		// Register SESSION handler with I2CP provider for tunnel waiting
 		sessionHandler := handler.NewSessionHandler(deps.DestManager)
@@ -114,6 +106,63 @@ func DefaultHandlerRegistrar() HandlerRegistrarFunc {
 func RegisterAuthHandlers(router *handler.Router, authStore *bridge.AuthStore, deps *Dependencies) {
 	handler.RegisterAuthHandlers(router, authStore)
 	deps.Logger.WithFields(logger.Fields{"pkg": "embedding", "func": "RegisterAuthHandlers"}).Debug("Registered AUTH handlers")
+}
+
+// wireNamingResolver configures the NAMING LOOKUP destination resolver on the
+// given handler, preferring an explicit resolver, then the default chain
+// (local hosts.txt table + I2CP network lookup), then a hosts-only table when
+// there is no I2CP client.
+//
+// The local table is consulted first so names already in the bundled address
+// book resolve without an active I2CP session or tunnels. This is the fix for
+// the cold-start ordering problem where even a bundled name failed with
+// "no active session available for lookup" for the first minutes of a run.
+func wireNamingResolver(namingHandler *handler.NamingHandler, deps *Dependencies) {
+	log := deps.Logger
+	const fn = "wireNamingResolver"
+
+	if deps.DestResolver != nil {
+		namingHandler.SetDestinationResolver(deps.DestResolver)
+		if deps.NamingResolveTimeout > 0 {
+			namingHandler.SetResolveTimeout(deps.NamingResolveTimeout)
+		}
+		return
+	}
+
+	if deps.I2CPClient != nil {
+		// Network HostLookup query timeout uses the adapter default; the
+		// end-to-end budget is the handler's resolveTimeout below.
+		resolver, err := i2cp.NewDefaultDestinationResolver(
+			deps.I2CPClient, deps.NamingHosts, 0, deps.NamingSessionWait)
+		if err != nil {
+			log.WithFields(logger.Fields{"pkg": "embedding", "func": fn}).WithError(err).
+				Warn("Failed to build NAMING resolver; hostnames will return KEY_NOT_FOUND")
+			return
+		}
+		namingHandler.SetDestinationResolver(resolver)
+		if deps.NamingResolveTimeout > 0 {
+			namingHandler.SetResolveTimeout(deps.NamingResolveTimeout)
+		}
+		log.WithFields(logger.Fields{"pkg": "embedding", "func": fn}).
+			Debug("Auto-wired NAMING resolver (local hosts.txt + I2CP lookup)")
+		return
+	}
+
+	// No I2CP client: network lookups are impossible, but the bundled table
+	// still answers plain .i2p names.
+	hosts := deps.NamingHosts
+	if hosts == nil {
+		var err error
+		hosts, err = i2cp.NewHostsTxtDestinationResolver()
+		if err != nil {
+			log.WithFields(logger.Fields{"pkg": "embedding", "func": fn}).WithError(err).
+				Warn("Failed to load local hosts.txt; hostnames will return KEY_NOT_FOUND")
+			return
+		}
+	}
+	namingHandler.SetDestinationResolver(hosts)
+	log.WithFields(logger.Fields{"pkg": "embedding", "func": fn}).
+		Debug("Auto-wired local hosts.txt NAMING resolver (no I2CP client)")
 }
 
 // createStreamManagerCallback creates a session callback that wires

@@ -477,7 +477,7 @@ func createTestHandlerRegistrar(i2cpClient *i2cp.Client, log *logger.Logger) emb
 		router.Register("STREAM ACCEPT", streamHandler)
 		router.Register("STREAM FORWARD", streamHandler)
 
-		destResolver, err := i2cp.NewClientDestinationResolverAdapter(i2cpClient, 30*time.Second)
+		destResolver, err := i2cp.NewDefaultDestinationResolver(i2cpClient, nil, 0, 0)
 		if err == nil {
 			namingHandler := handler.NewNamingHandler(deps.DestManager)
 			namingHandler.SetDestinationResolver(destResolver)

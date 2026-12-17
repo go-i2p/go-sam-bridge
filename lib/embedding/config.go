@@ -90,6 +90,21 @@ type Config struct {
 	// If nil, DefaultHandlerRegistrar is used.
 	HandlerRegistrar HandlerRegistrarFunc
 
+	// NamingHosts overrides the local hosts.txt table consulted before any
+	// network lookup for NAMING LOOKUP. Nil loads the bundled default table.
+	// Use this to supply an address book loaded from disk.
+	NamingHosts *i2cp.HostsTxtDestinationResolver
+
+	// NamingResolveTimeout bounds a whole NAMING LOOKUP command.
+	// Default is handler.DefaultResolveTimeout.
+	NamingResolveTimeout time.Duration
+
+	// NamingSessionWait bounds how long NAMING LOOKUP waits for an active I2CP
+	// session before reporting the router as not ready. Default is
+	// i2cp.DefaultSessionWait (minutes-scale, because an embedded router needs
+	// minutes to build tunnels).
+	NamingSessionWait time.Duration
+
 	// Debug enables debug logging.
 	Debug bool
 

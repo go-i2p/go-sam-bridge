@@ -56,7 +56,7 @@ Use functional options to customize the bridge:
     - WithListener: Provide custom net.Listener
     - WithRegistry: Provide custom session.Registry
     - WithI2CPProvider: Provide custom I2CP session provider
-    - WithLogger: Provide custom logrus.Logger
+    - WithLogger: Provide custom *logger.Logger (github.com/go-i2p/logger)
     - WithTLS: Enable TLS with custom config
     - WithAuth: Set SAM authentication users
     - WithI2CPCredentials: Set I2CP authentication
@@ -112,6 +112,9 @@ const (
 
 	// DefaultDatagramPort is the standard SAM UDP port per SAMv3.md.
 	DefaultDatagramPort = 7655
+
+	// DefaultEmbeddedRouterTimeout is the maximum time to wait for the embedded router.
+	DefaultEmbeddedRouterTimeout = 60 * time.Second
 )
 ```
 Default configuration values.
@@ -132,6 +135,9 @@ var (
 
 	// ErrI2CPConnectFailed is returned when connection to I2P router fails.
 	ErrI2CPConnectFailed = errors.New("embedding: failed to connect to I2P router")
+
+	// ErrEmbeddedRouterTimeout is returned when the embedded router fails to become ready.
+	ErrEmbeddedRouterTimeout = errors.New("embedding: embedded router did not become ready within timeout")
 )
 ```
 Errors returned by the embedding package.
@@ -208,7 +214,8 @@ immediately after starting.
 func (b *Bridge) Stop(ctx context.Context) error
 ```
 Stop gracefully shuts down the bridge. The context can be used to set a timeout
-for shutdown operations.
+for shutdown operations. Stop is safe to call concurrently; only the first call
+performs cleanup.
 
 #### func (*Bridge) Wait
 
@@ -256,16 +263,47 @@ type Config struct {
 	// If nil, the bridge creates one using I2CPAddr.
 	I2CPProvider session.I2CPSessionProvider
 
+	// DestinationResolver resolves I2P hostnames and .b32.i2p addresses.
+	// The I2CP server provides hosts.txt resolution by default, so this
+	// resolver typically delegates to the I2CP client.
+	// If nil, NAMING LOOKUP returns KEY_NOT_FOUND for hostnames.
+	DestinationResolver handler.DestinationResolver
+
 	// Logger is a custom logger instance.
 	// If nil, a default logger is created.
-	Logger *logrus.Logger
+	Logger *logger.Logger
+
+	// I2CPClient is the I2CP client for I2CP-backed sessions.
+	// When provided alongside I2CPProvider, DefaultHandlerRegistrar uses it to
+	// wire StreamManagers for STREAM sessions and DatagramConns for datagram sessions.
+	// If nil, streaming and datagram send paths will not be functional.
+	I2CPClient *i2cp.Client
 
 	// HandlerRegistrar is a custom function to register handlers.
 	// If nil, DefaultHandlerRegistrar is used.
 	HandlerRegistrar HandlerRegistrarFunc
 
+	// NamingHosts overrides the local hosts.txt table consulted before any
+	// network lookup for NAMING LOOKUP. Nil loads the bundled default table.
+	// Use this to supply an address book loaded from disk.
+	NamingHosts *i2cp.HostsTxtDestinationResolver
+
+	// NamingResolveTimeout bounds a whole NAMING LOOKUP command.
+	// Default is handler.DefaultResolveTimeout.
+	NamingResolveTimeout time.Duration
+
+	// NamingSessionWait bounds how long NAMING LOOKUP waits for an active I2CP
+	// session before reporting the router as not ready. Default is
+	// i2cp.DefaultSessionWait (minutes-scale, because an embedded router needs
+	// minutes to build tunnels).
+	NamingSessionWait time.Duration
+
 	// Debug enables debug logging.
 	Debug bool
+
+	// EmbeddedRouterTimeout is the maximum time to wait for the embedded router to become ready.
+	// Default is 60 seconds.
+	EmbeddedRouterTimeout time.Duration
 }
 ```
 
@@ -301,8 +339,33 @@ type Dependencies struct {
 	// DestManager handles I2P destination creation and management.
 	DestManager destination.Manager
 
+	// DestResolver resolves I2P hostnames and .b32.i2p addresses via I2CP.
+	// The I2CP server provides hosts.txt resolution by default.
+	DestResolver handler.DestinationResolver
+
+	// I2CPClient is the I2CP client used to create streaming and datagram connections.
+	// When non-nil, DefaultHandlerRegistrar wires StreamManagers for STREAM sessions
+	// and DatagramConns for DATAGRAM/RAW/DATAGRAM2/DATAGRAM3 sessions.
+	I2CPClient *i2cp.Client
+
+	// NamingHosts is the local hosts.txt table consulted before any network
+	// lookup for NAMING LOOKUP. Nil means "load the bundled default table".
+	NamingHosts *i2cp.HostsTxtDestinationResolver
+
+	// NamingResolveTimeout bounds a whole NAMING LOOKUP. Zero uses
+	// handler.DefaultResolveTimeout.
+	NamingResolveTimeout time.Duration
+
+	// NamingSessionWait bounds how long NAMING LOOKUP waits for an active I2CP
+	// session before reporting the router as not ready. Zero uses
+	// i2cp.DefaultSessionWait.
+	NamingSessionWait time.Duration
+
+	// DatagramPort is the local UDP port for datagram sessions (default 7655).
+	DatagramPort int
+
 	// Logger is the structured logger for all components.
-	Logger *logrus.Logger
+	Logger *logger.Logger
 }
 ```
 
@@ -396,6 +459,23 @@ func WithDebug(enabled bool) Option
 ```
 WithDebug enables debug logging.
 
+#### func  WithDestinationResolver
+
+```go
+func WithDestinationResolver(r handler.DestinationResolver) Option
+```
+WithDestinationResolver sets the resolver for NAMING LOOKUP commands. The I2CP
+server provides hosts.txt resolution by default, so this resolver typically
+wraps the I2CP client's LookupDestination call.
+
+#### func  WithEmbeddedRouterTimeout
+
+```go
+func WithEmbeddedRouterTimeout(timeout time.Duration) Option
+```
+WithEmbeddedRouterTimeout sets the maximum time to wait for the embedded router
+to become ready. Default is 60 seconds.
+
 #### func  WithHandlerRegistrar
 
 ```go
@@ -412,6 +492,16 @@ func WithI2CPAddr(addr string) Option
 ```
 WithI2CPAddr sets the I2CP router address. Default is "127.0.0.1:7654" per I2CP
 spec.
+
+#### func  WithI2CPClient
+
+```go
+func WithI2CPClient(client *i2cp.Client) Option
+```
+WithI2CPClient sets the I2CP client for use by DefaultHandlerRegistrar. When
+provided, the default registrar wires StreamManagers for STREAM sessions and
+DatagramConns for DATAGRAM/RAW/DATAGRAM2/DATAGRAM3 sessions. Typically called
+alongside WithI2CPProvider when both are derived from the same client.
 
 #### func  WithI2CPCredentials
 
@@ -446,10 +536,36 @@ ListenAddr is ignored and the bridge uses this listener.
 #### func  WithLogger
 
 ```go
-func WithLogger(l *logrus.Logger) Option
+func WithLogger(l *logger.Logger) Option
 ```
 WithLogger sets a custom logger instance. When provided, the bridge uses this
 logger instead of creating its own.
+
+#### func  WithNamingHosts
+
+```go
+func WithNamingHosts(hosts *i2cp.HostsTxtDestinationResolver) Option
+```
+WithNamingHosts overrides the local hosts.txt table consulted before any network
+lookup for NAMING LOOKUP. By default the bundled address book is loaded; supply
+this to use an address book loaded from disk.
+
+#### func  WithNamingResolveTimeout
+
+```go
+func WithNamingResolveTimeout(timeout time.Duration) Option
+```
+WithNamingResolveTimeout sets the end-to-end budget for a NAMING LOOKUP. Keep it
+above WithNamingSessionWait, or the session wait is clipped.
+
+#### func  WithNamingSessionWait
+
+```go
+func WithNamingSessionWait(wait time.Duration) Option
+```
+WithNamingSessionWait sets how long NAMING LOOKUP waits for an active I2CP
+session before reporting the router as not ready. Default is minutes-scale
+because an embedded router needs minutes to build tunnels.
 
 #### func  WithRegistry
 

@@ -19,6 +19,10 @@ Package i2cp provides I2CP integration for the SAM bridge. This file implements
 the leaseset lookup provider for NAMING LOOKUP OPTIONS=true support. ISSUE-011:
 Implements LeasesetLookupProvider interface.
 
+Package i2cp provides I2CP integration for the SAM bridge. This file implements
+the NAMING LOOKUP destination resolvers: a local hosts.txt table that needs no
+I2CP session, and a chain that falls back to network lookups.
+
 Package i2cp provides I2CP option mapping for the SAM bridge.
 
 Package i2cp provides I2CP session management for the SAM bridge.
@@ -29,6 +33,28 @@ Package i2cp provides I2CP session management for the SAM bridge.
 const DefaultLeasesetLookupTimeout = 30 * time.Second
 ```
 DefaultLeasesetLookupTimeout is the default timeout for leaseset lookups.
+
+```go
+const DefaultLookupTimeout = 30 * time.Second
+```
+DefaultLookupTimeout is the default router-side HostLookup query timeout for
+destination resolution.
+
+```go
+const DefaultSessionPollInterval = 500 * time.Millisecond
+```
+DefaultSessionPollInterval is how often a waiting destination lookup re-checks
+for an active I2CP session.
+
+```go
+const DefaultSessionWait = 5 * time.Minute
+```
+DefaultSessionWait is how long a destination lookup waits for an active I2CP
+session before reporting handler.ErrRouterNotReady.
+
+An embedded router needs minutes before it has tunnels, and a SAM client's first
+NAMING LOOKUP routinely arrives long before that. A 30 s budget was shorter than
+the thing it was waiting for, so every early lookup failed.
 
 #### func  EncryptionTypeName
 
@@ -57,6 +83,48 @@ ValidateEncryptionType returns true if the encryption type is valid.
 func ValidateSignatureType(sigType int) bool
 ```
 ValidateSignatureType returns true if the signature type is valid.
+
+#### type ChainedDestinationResolver
+
+```go
+type ChainedDestinationResolver struct {
+}
+```
+
+ChainedDestinationResolver tries resolvers in order and returns the first
+successful answer. A resolver signals "I have no opinion" by returning an error
+matching errNotInLocalTable; every other error is treated as a terminal answer
+from that resolver and stops the chain, except that a router-not-ready error
+from one resolver is reported only if no later resolver produced a more specific
+failure.
+
+#### func  NewChainedDestinationResolver
+
+```go
+func NewChainedDestinationResolver(resolvers ...handler.DestinationResolver) *ChainedDestinationResolver
+```
+NewChainedDestinationResolver creates a resolver that consults each of the given
+resolvers, in order, until one answers.
+
+#### func  NewDefaultDestinationResolver
+
+```go
+func NewDefaultDestinationResolver(client *Client, hosts *HostsTxtDestinationResolver, timeout, sessionWait time.Duration) (*ChainedDestinationResolver, error)
+```
+NewDefaultDestinationResolver builds the resolver chain used for NAMING LOOKUP:
+the local hosts.txt table first (no session, no tunnels), then the I2CP network
+lookup.
+
+hosts may be nil, in which case the bundled default table is loaded. sessionWait
+bounds how long the network resolver waits for an active I2CP session before
+reporting handler.ErrRouterNotReady; pass 0 for the default.
+
+#### func (*ChainedDestinationResolver) Resolve
+
+```go
+func (c *ChainedDestinationResolver) Resolve(ctx context.Context, name string) (string, error)
+```
+Resolve tries each resolver in turn. Implements handler.DestinationResolver.
 
 #### type Client
 
@@ -269,6 +337,13 @@ suitable for global resolver use.
 This adapter is useful for NAMING LOOKUP commands that may occur before or after
 specific session creation.
 
+A lookup needs an active I2CP session because the HostLookupMessage is sent over
+one. On a cold router that can take minutes, so Resolve waits for a session (up
+to sessionWait) instead of failing immediately, and reports
+handler.ErrRouterNotReady when the wait expires. Callers that need names the
+router already knows without a network query should consult a
+HostsTxtDestinationResolver first.
+
 #### func  NewClientDestinationResolverAdapter
 
 ```go
@@ -277,6 +352,9 @@ func NewClientDestinationResolverAdapter(client *Client, timeout time.Duration) 
 NewClientDestinationResolverAdapter creates a DestinationResolver adapter using
 the I2CP client.
 
+timeout bounds the router-side HostLookup query; sessionWait bounds how long to
+wait for an active I2CP session. Pass 0 for either to use the default.
+
 #### func (*ClientDestinationResolverAdapter) Resolve
 
 ```go
@@ -284,6 +362,32 @@ func (a *ClientDestinationResolverAdapter) Resolve(ctx context.Context, name str
 ```
 Resolve looks up an I2P destination by name using any available session.
 Implements handler.DestinationResolver interface.
+
+Returns an error wrapping handler.ErrRouterNotReady when no session became
+available in time, so the SAM layer can answer with a retryable error rather
+than a not-found the client would cache.
+
+#### func (*ClientDestinationResolverAdapter) SetSessionPollInterval
+
+```go
+func (a *ClientDestinationResolverAdapter) SetSessionPollInterval(interval time.Duration)
+```
+SetSessionPollInterval sets how often Resolve re-checks for an active session.
+
+#### func (*ClientDestinationResolverAdapter) SetSessionWait
+
+```go
+func (a *ClientDestinationResolverAdapter) SetSessionWait(wait time.Duration)
+```
+SetSessionWait sets how long Resolve waits for an active I2CP session before
+reporting handler.ErrRouterNotReady. Pass 0 to restore the default.
+
+#### func (*ClientDestinationResolverAdapter) SetTimeout
+
+```go
+func (a *ClientDestinationResolverAdapter) SetTimeout(timeout time.Duration)
+```
+SetTimeout sets the router-side HostLookup query timeout.
 
 #### type DestinationResolverAdapter
 
@@ -304,7 +408,7 @@ Per SAMv3.md, NAMING LOOKUP should resolve:
 #### func  NewDestinationResolverAdapter
 
 ```go
-func NewDestinationResolverAdapter(session *go_i2cp.Session, timeout time.Duration) (*DestinationResolverAdapter, error)
+func NewDestinationResolverAdapter(session *I2CPSession, timeout time.Duration) (*DestinationResolverAdapter, error)
 ```
 NewDestinationResolverAdapter creates a DestinationResolver adapter for the
 given session.
@@ -323,6 +427,78 @@ The name can be:
     - A .i2p hostname (e.g., "example.i2p")
 
 Returns the full Base64-encoded destination on success.
+
+#### type HostsTxtDestinationResolver
+
+```go
+type HostsTxtDestinationResolver struct {
+}
+```
+
+HostsTxtDestinationResolver resolves .i2p hostnames from a local hosts.txt
+table, without an I2CP session and therefore without tunnels.
+
+The bundled table (go-i2p lib/naming/hosts.txt, the Java router's default
+address book) is preloaded by naming.NewHostsTxtResolver. Plain .i2p names
+present there resolve in microseconds even on a cold router; .b32.i2p addresses
+and unknown names report errNotInLocalTable so a chained network resolver gets
+its turn.
+
+This exists because NAMING LOOKUP used to be gated on an active I2CP session: a
+name that was already in the bundled table still failed fast with "no active
+session available for lookup" for the first minutes of an embedded run, even
+though answering it requires no network at all.
+
+#### func  NewHostsTxtDestinationResolver
+
+```go
+func NewHostsTxtDestinationResolver() (*HostsTxtDestinationResolver, error)
+```
+NewHostsTxtDestinationResolver creates a resolver preloaded with the bundled
+default hosts.txt.
+
+#### func  NewHostsTxtDestinationResolverFrom
+
+```go
+func NewHostsTxtDestinationResolverFrom(r *naming.HostsTxtResolver) *HostsTxtDestinationResolver
+```
+NewHostsTxtDestinationResolverFrom creates a resolver around an existing
+naming.HostsTxtResolver, e.g. one already loaded with user address books.
+
+#### func (*HostsTxtDestinationResolver) AddHostsFile
+
+```go
+func (a *HostsTxtDestinationResolver) AddHostsFile(path string) error
+```
+AddHostsFile loads an additional hosts.txt file into the local table. Entries
+override existing entries for the same hostname.
+
+#### func (*HostsTxtDestinationResolver) LoadAddressBooksFromDir
+
+```go
+func (a *HostsTxtDestinationResolver) LoadAddressBooksFromDir(dir string) error
+```
+LoadAddressBooksFromDir loads every *.txt address book in a directory. A missing
+directory is not an error.
+
+#### func (*HostsTxtDestinationResolver) Resolve
+
+```go
+func (a *HostsTxtDestinationResolver) Resolve(_ context.Context, name string) (string, error)
+```
+Resolve resolves a .i2p hostname from the local table. Implements
+handler.DestinationResolver.
+
+Returns errNotInLocalTable (wrapped) for .b32.i2p addresses and for names the
+table does not contain, so callers can distinguish "the local table has no
+opinion" from "this name does not exist".
+
+#### func (*HostsTxtDestinationResolver) Size
+
+```go
+func (a *HostsTxtDestinationResolver) Size() int
+```
+Size returns the number of hostnames currently in the local table.
 
 #### type I2CPOptions
 
@@ -455,6 +631,15 @@ func (sess *I2CPSession) IsTunnelReady() bool
 ```
 IsTunnelReady returns true if tunnels are built and ready.
 
+#### func (*I2CPSession) LookupDestinationSync
+
+```go
+func (sess *I2CPSession) LookupDestinationSync(ctx context.Context, name string, timeout time.Duration) (*go_i2cp.Destination, error)
+```
+LookupDestinationSync performs a synchronous destination lookup by initiating
+the async LookupDestinationWithContext and waiting for the OnDestination
+callback.
+
 #### func (*I2CPSession) SAMSessionID
 
 ```go
@@ -559,7 +744,8 @@ metadata.
 Current implementation:
 
     - Resolves the destination using go-i2cp's LookupDestination
-    - Returns an empty options list (leaseset options querying not yet implemented in go-i2cp)
+    - Returns an error for OPTIONS=true since go-i2cp does not yet implement leaseset
+      service-record queries; callers receive NAMING REPLY RESULT=I2P_ERROR
 
 Future implementation (when go-i2cp supports leaseset queries):
 

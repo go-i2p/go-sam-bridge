@@ -81,6 +81,32 @@ func WithDestinationResolver(r handler.DestinationResolver) Option {
 	}
 }
 
+// WithNamingHosts overrides the local hosts.txt table consulted before any
+// network lookup for NAMING LOOKUP. By default the bundled address book is
+// loaded; supply this to use an address book loaded from disk.
+func WithNamingHosts(hosts *i2cp.HostsTxtDestinationResolver) Option {
+	return func(c *Config) {
+		c.NamingHosts = hosts
+	}
+}
+
+// WithNamingResolveTimeout sets the end-to-end budget for a NAMING LOOKUP.
+// Keep it above WithNamingSessionWait, or the session wait is clipped.
+func WithNamingResolveTimeout(timeout time.Duration) Option {
+	return func(c *Config) {
+		c.NamingResolveTimeout = timeout
+	}
+}
+
+// WithNamingSessionWait sets how long NAMING LOOKUP waits for an active I2CP
+// session before reporting the router as not ready. Default is minutes-scale
+// because an embedded router needs minutes to build tunnels.
+func WithNamingSessionWait(wait time.Duration) Option {
+	return func(c *Config) {
+		c.NamingSessionWait = wait
+	}
+}
+
 // WithLogger sets a custom logger instance.
 // When provided, the bridge uses this logger instead of creating its own.
 func WithLogger(l *logger.Logger) Option {

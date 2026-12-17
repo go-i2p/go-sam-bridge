@@ -35,7 +35,6 @@ import (
 	"os/signal"
 	"strconv"
 	"syscall"
-	"time"
 
 	"github.com/go-i2p/go-sam-bridge/lib/embedding"
 	"github.com/go-i2p/go-sam-bridge/lib/handler"
@@ -296,8 +295,9 @@ func createHandlerRegistrar(i2cpClient *i2cp.Client) embedding.HandlerRegistrarF
 		router.Register("STREAM ACCEPT", streamHandler)
 		router.Register("STREAM FORWARD", streamHandler)
 
-		// Wire destination resolver for NAMING handler
-		destResolver, err := i2cp.NewClientDestinationResolverAdapter(i2cpClient, 30*time.Second)
+		// Wire destination resolver for NAMING handler: local hosts.txt table
+		// first (no session, no tunnels), then the I2CP network lookup.
+		destResolver, err := i2cp.NewDefaultDestinationResolver(i2cpClient, nil, 0, 0)
 		if err == nil {
 			namingHandler := handler.NewNamingHandler(deps.DestManager)
 			namingHandler.SetDestinationResolver(destResolver)

@@ -3,12 +3,24 @@ package handler
 
 import (
 	"context"
+	"errors"
 	"strings"
 	"time"
 
 	"github.com/go-i2p/go-sam-bridge/lib/destination"
 	"github.com/go-i2p/go-sam-bridge/lib/protocol"
 )
+
+// ErrRouterNotReady is returned by a DestinationResolver when the lookup could
+// not even be attempted because the router cannot serve it yet — typically
+// because no I2CP session (and therefore no client tunnels) is active.
+//
+// Resolvers must wrap this sentinel (fmt.Errorf("...: %w", ErrRouterNotReady))
+// so the NAMING handler can answer with a distinct, retryable result instead
+// of a generic KEY_NOT_FOUND. Cold embedded routers take minutes to become
+// usable; a name that is genuinely absent and a name the router could not
+// look up yet are different answers, and clients cache KEY_NOT_FOUND.
+var ErrRouterNotReady = errors.New("router not ready")
 
 // DestinationResolver resolves I2P destination names to full destinations.
 // This interface abstracts the go-i2cp DestinationLookup functionality for
@@ -67,8 +79,14 @@ type NamingHandler struct {
 	resolveTimeout   time.Duration
 }
 
-// DefaultResolveTimeout is the default timeout for destination resolution.
-const DefaultResolveTimeout = 30 * time.Second
+// DefaultResolveTimeout is the default end-to-end timeout for destination
+// resolution.
+//
+// It must exceed the resolver's session-activation budget
+// (i2cp.DefaultSessionWait, 5 minutes): the handler builds the context that
+// bounds the whole lookup, so a shorter value here would silently clip the
+// wait a cold router needs.
+const DefaultResolveTimeout = 6 * time.Minute
 
 // NewNamingHandler creates a new NAMING handler with the given destination manager.
 func NewNamingHandler(destManager destination.Manager) *NamingHandler {
@@ -96,8 +114,10 @@ func (h *NamingHandler) SetDestinationResolver(resolver DestinationResolver) {
 	h.resolver = resolver
 }
 
-// SetResolveTimeout sets the timeout for destination resolution.
-// Default is 30 seconds per I2CP HostLookupMessage recommendations.
+// SetResolveTimeout sets the end-to-end timeout for destination resolution.
+// Default is DefaultResolveTimeout, which is deliberately long enough to cover
+// a cold router's session-activation wait. Setting it below that budget clips
+// the wait and reintroduces early-run lookup failures.
 func (h *NamingHandler) SetResolveTimeout(timeout time.Duration) {
 	if timeout > 0 {
 		h.resolveTimeout = timeout
@@ -146,11 +166,22 @@ func (h *NamingHandler) Handle(ctx *Context, cmd *protocol.Command) (*protocol.R
 	}
 	dest, err := h.resolveName(name)
 	if err != nil {
+		// Distinguish "the router could not look this up yet" from "this name
+		// does not exist". The former is transient: answering KEY_NOT_FOUND
+		// would make well-behaved clients cache a wrong answer for a name that
+		// becomes resolvable minutes later, once the router has tunnels.
+		if errors.Is(err, ErrRouterNotReady) {
+			return namingI2PError(name, routerWarmingMessage), nil
+		}
 		return namingKeyNotFound(name), nil
 	}
 
 	return namingOK(name, dest), nil
 }
+
+// routerWarmingMessage is the MESSAGE sent when a lookup could not be
+// attempted because the router is not ready to serve it yet.
+const routerWarmingMessage = "router warming, retry later: no active I2CP session for lookup"
 
 // handleNameMe returns the destination of the current session.
 // When optionsRequested is true, it would also return leaseset options,
@@ -240,7 +271,7 @@ func (h *NamingHandler) resolveB32(name string) (string, error) {
 
 	dest, err := h.resolver.Resolve(ctx, name)
 	if err != nil {
-		return "", &namingErr{msg: "b32 lookup failed: " + err.Error()}
+		return "", &namingErr{msg: "b32 lookup failed: " + err.Error(), err: err}
 	}
 	if dest == "" {
 		return "", &namingErr{msg: "b32 address not found"}
@@ -265,7 +296,7 @@ func (h *NamingHandler) resolveHostname(name string) (string, error) {
 
 	dest, err := h.resolver.Resolve(ctx, name)
 	if err != nil {
-		return "", &namingErr{msg: "hostname lookup failed: " + err.Error()}
+		return "", &namingErr{msg: "hostname lookup failed: " + err.Error(), err: err}
 	}
 	if dest == "" {
 		return "", &namingErr{msg: "hostname not found"}
@@ -438,12 +469,20 @@ func isValidLeasesetOption(key, value string) bool {
 }
 
 // namingErr is an error type for naming lookup errors.
+// err carries the underlying cause so errors.Is can classify it — the handler
+// distinguishes handler.ErrRouterNotReady (retryable) from a genuine miss.
 type namingErr struct {
 	msg string
+	err error
 }
 
 func (e *namingErr) Error() string {
 	return e.msg
+}
+
+// Unwrap returns the underlying cause, if any.
+func (e *namingErr) Unwrap() error {
+	return e.err
 }
 
 // Ensure NamingHandler implements Handler interface
