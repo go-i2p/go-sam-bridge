@@ -12,6 +12,7 @@ package i2cp
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net"
 	"sync"
@@ -48,6 +49,10 @@ type Client struct {
 
 	// callbacks holds the client-level callbacks.
 	callbacks *ClientCallbacks
+
+	// ioCancel cancels the background ProcessIO pump goroutine.
+	// Guarded by mu.
+	ioCancel context.CancelFunc
 }
 
 // ClientConfig holds configuration for connecting to the I2P router.
@@ -177,11 +182,35 @@ func (c *Client) Connect(ctx context.Context) error {
 	}
 
 	// Start the I2CP message processing loop in a background goroutine.
-	// If ProcessIO returns an error it means the router connection dropped;
-	// invoke onDisconnect so callers can react (e.g. reconnect, surface error).
+	// go-i2cp's ProcessIO is a one-shot pump: it flushes the output queue and
+	// processes whatever is already readable, then returns. The embedder must
+	// call it repeatedly (see go-i2cp client_connect.go CreateSession docs),
+	// otherwise responses such as SessionStatus are never read and session
+	// creation hangs until the router closes the idle connection.
+	// If ProcessIO returns an error it means the router connection dropped or
+	// the client was closed; invoke onDisconnect so callers can react
+	// (e.g. reconnect, surface error).
 	go func() {
-		if err := i2cpClient.ProcessIO(context.Background()); err != nil {
+		ctx, cancel := context.WithCancel(context.Background())
+		c.mu.Lock()
+		c.ioCancel = cancel
+		c.mu.Unlock()
+
+		for {
+			err := i2cpClient.ProcessIO(ctx)
+			if err == nil {
+				time.Sleep(100 * time.Millisecond)
+				continue
+			}
+			// Stop cleanly when the client is closed or the context is
+			// cancelled; otherwise surface the disconnect to callers.
+			if errors.Is(err, go_i2cp.ErrClientClosed) || ctx.Err() != nil {
+				cancel()
+				return
+			}
+			cancel()
 			c.onDisconnect(i2cpClient, err.Error(), nil)
+			return
 		}
 	}()
 
@@ -210,6 +239,13 @@ func (c *Client) Close() error {
 			_ = err // Suppress unused error
 		}
 		delete(c.sessions, id)
+	}
+
+	// Stop the background ProcessIO pump before closing the client so the
+	// pump goroutine exits promptly instead of spinning on a closed client.
+	if c.ioCancel != nil {
+		c.ioCancel()
+		c.ioCancel = nil
 	}
 
 	// Close the I2CP client
