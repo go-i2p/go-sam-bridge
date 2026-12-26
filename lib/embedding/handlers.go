@@ -133,7 +133,8 @@ func wireNamingResolver(namingHandler *handler.NamingHandler, deps *Dependencies
 		// Network HostLookup query timeout uses the adapter default; the
 		// end-to-end budget is the handler's resolveTimeout below.
 		resolver, err := i2cp.NewDefaultDestinationResolver(
-			deps.I2CPClient, deps.NamingHosts, 0, deps.NamingSessionWait)
+			deps.I2CPClient, deps.NamingHosts, 0, deps.NamingSessionWait,
+		)
 		if err != nil {
 			log.WithFields(logger.Fields{"pkg": "embedding", "func": fn}).WithError(err).
 				Warn("Failed to build NAMING resolver; hostnames will return KEY_NOT_FOUND")
