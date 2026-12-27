@@ -1,6 +1,7 @@
 package i2cp
 
 import (
+	"errors"
 	"testing"
 
 	go_i2cp "github.com/go-i2p/go-i2cp"
@@ -75,6 +76,11 @@ func TestParseExistingDestination(t *testing.T) {
 
 	if _, err := parseExistingDestination(data); err == nil {
 		t.Error("expected an error without private keys")
+	}
+
+	full[len(data)-1] = destination.EncTypeECIES_X25519
+	if _, err := parseExistingDestination(full); !errors.Is(err, errEncryptionType) {
+		t.Errorf("got error %v for a key of an earlier version, want %v", err, errEncryptionType)
 	}
 }
 

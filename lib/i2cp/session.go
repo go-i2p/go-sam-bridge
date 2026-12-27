@@ -3,6 +3,7 @@ package i2cp
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"sync"
 	"time"
@@ -175,10 +176,14 @@ func (c *Client) CreateSession(ctx context.Context, samSessionID string, config 
 
 	if config.ExistingDestination != nil {
 		dest, err := parseExistingDestination(config.ExistingDestination)
-		if err != nil {
+		switch {
+		case errors.Is(err, errEncryptionType):
+			log.WithField("session", samSessionID).Warn("Using a new destination: other routers don't answer the one of this key, please create a new key")
+		case err != nil:
 			return nil, fmt.Errorf("invalid destination: %w", err)
+		default:
+			i2cpSession.Config().SetDestination(dest)
 		}
-		i2cpSession.Config().SetDestination(dest)
 	}
 
 	// Configure session properties via the session's config
@@ -211,6 +216,10 @@ func (c *Client) CreateSession(ctx context.Context, samSessionID string, config 
 	return sess, nil
 }
 
+// errEncryptionType is the error for keys from earlier versions of DEST GENERATE,
+// with an encryption type in the destination that other routers don't answer.
+var errEncryptionType = errors.New("unsupported encryption type in the destination")
+
 // parseExistingDestination reads a destination and its private keys, in the
 // format of SAM private key files.
 func parseExistingDestination(data []byte) (*go_i2cp.Destination, error) {
@@ -218,10 +227,10 @@ func parseExistingDestination(data []byte) (*go_i2cp.Destination, error) {
 	if err != nil {
 		return nil, err
 	}
-	encryptionKeySize := 256
-	if dest.KeyCertificate.PublicKeyType() == destination.EncTypeECIES_X25519 {
-		encryptionKeySize = 32
+	if dest.KeyCertificate.PublicKeyType() != destination.EncTypeElGamal {
+		return nil, errEncryptionType
 	}
+	const encryptionKeySize = 256
 	if len(keys) < encryptionKeySize {
 		return nil, fmt.Errorf("private keys are too short: %d bytes", len(keys))
 	}

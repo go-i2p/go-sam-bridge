@@ -2,6 +2,8 @@
 package destination
 
 import (
+	"crypto/rand"
+	"encoding/binary"
 	"errors"
 	"fmt"
 
@@ -111,7 +113,7 @@ var (
 // Uses go-i2p/keys.DestinationKeyStore for proper Ed25519/X25519 key generation.
 //
 // Returns the destination and complete private key bytes in SAM PrivateKeyFile format:
-//   - Encryption private key (32 bytes for X25519)
+//   - Encryption private key (256 bytes, unused)
 //   - Signing private key (64 bytes for Ed25519)
 //
 // Per SAMv3.md DEST GENERATE specification.
@@ -131,12 +133,18 @@ func (m *ManagerImpl) Generate(signatureType int) (*commondest.Destination, []by
 		return nil, nil, util.NewSessionError("", "generate destination", err)
 	}
 
-	dest := keyStore.Destination()
+	dest, err := withoutEncryptionKey(keyStore.Destination())
+	if err != nil {
+		return nil, nil, util.NewSessionError("", "generate destination", err)
+	}
 
 	// Get private keys for SAM protocol
 	// PrivateKeyFile format: encryption_private_key || signing_private_key
-	encPrivKey := keyStore.EncryptionPrivateKey()
-	encPrivKeyBytes := encPrivKey.Bytes() // 32 bytes for X25519
+	// The encryption private key is unused, and random like in Java I2P.
+	encPrivKeyBytes := make([]byte, elGamalPrivateKeySize)
+	if _, err := rand.Read(encPrivKeyBytes); err != nil {
+		return nil, nil, util.NewSessionError("", "generate destination", err)
+	}
 
 	// Get signing private key bytes
 	// The SigningPrivateKey interface doesn't expose Bytes(), but the concrete
@@ -160,6 +168,25 @@ func (m *ManagerImpl) Generate(signatureType int) (*commondest.Destination, []by
 	privateKeyBytes = append(privateKeyBytes, sigPrivKeyBytes...)
 
 	return dest, privateKeyBytes, nil
+}
+
+// elGamalPrivateKeySize is the size of the unused encryption private key.
+const elGamalPrivateKeySize = 256
+
+// withoutEncryptionKey returns dest with encryption type 0 in its certificate.
+// Peers encrypt to the keys in the LeaseSet. The key in the destination is
+// unused, and other routers don't answer a destination with another type there.
+func withoutEncryptionKey(dest *commondest.Destination) (*commondest.Destination, error) {
+	data, err := dest.Bytes()
+	if err != nil {
+		return nil, err
+	}
+	binary.BigEndian.PutUint16(data[len(data)-2:], EncTypeElGamal)
+	result, _, err := commondest.ReadDestination(data)
+	if err != nil {
+		return nil, err
+	}
+	return &result, nil
 }
 
 // Parse decodes a Base64 private key string into destination and private key bytes.
