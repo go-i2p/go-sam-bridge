@@ -2,6 +2,7 @@ package embedding
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"sync"
 	"sync/atomic"
@@ -270,6 +271,24 @@ func (b *Bridge) connectEmbeddedI2CP() error {
 	return nil
 }
 
+// stopEmbeddedRouter stops the embedded router and releases its resources.
+// With connections to other routers, Stop only returns after Close has ended
+// them, so Close must not wait for it.
+func (b *Bridge) stopEmbeddedRouter(ctx context.Context) error {
+	stopped := make(chan error, 1)
+	go func() { stopped <- b.embeddedRouter.Stop() }()
+
+	b.embeddedRouter.Wait()
+	closeErr := b.embeddedRouter.Close()
+
+	select {
+	case err := <-stopped:
+		return errors.Join(err, closeErr)
+	case <-ctx.Done():
+		return errors.Join(ctx.Err(), closeErr)
+	}
+}
+
 func (b *Bridge) startUDPListener() {
 	if b.udpListener == nil {
 		return
@@ -329,7 +348,7 @@ func (b *Bridge) cleanupStartupResources() {
 		_ = b.udpListener.Close()
 	}
 	if b.embeddedRouter != nil {
-		_ = b.embeddedRouter.Stop()
+		_ = b.stopEmbeddedRouter(context.Background())
 	}
 }
 
@@ -388,7 +407,7 @@ func (b *Bridge) Stop(ctx context.Context) error {
 
 		// Stop embedded router if we started one
 		if b.embeddedRouter != nil {
-			if err := b.embeddedRouter.Stop(); err != nil {
+			if err := b.stopEmbeddedRouter(ctx); err != nil {
 				b.deps.Logger.WithFields(logger.Fields{"pkg": "embedding", "func": "Bridge.Stop"}).WithError(err).Warn("Error stopping embedded router")
 			}
 			b.deps.Logger.WithFields(logger.Fields{"pkg": "embedding", "func": "Bridge.Stop"}).Info("Embedded router stopped")
