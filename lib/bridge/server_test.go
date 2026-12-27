@@ -254,6 +254,88 @@ func TestServer_HandleConnection(t *testing.T) {
 	}
 }
 
+// TestServer_CommandTimeout verifies that only connections without a session, a
+// STREAM FORWARD or a stream are closed when they send nothing.
+func TestServer_CommandTimeout(t *testing.T) {
+	tests := []struct {
+		name     string
+		command  string
+		wantOpen bool
+	}{
+		{"no session", "", false},
+		{"session", "SESSION CREATE STYLE=STREAM ID=test DESTINATION=TRANSIENT\n", true},
+		{"forward", "STREAM FORWARD ID=test PORT=1234\n", true},
+		{"stream", "STREAM CONNECT ID=test DESTINATION=test.i2p\n", true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			config := DefaultConfig()
+			config.Timeouts.Command = 100 * time.Millisecond
+			server, err := NewServer(config, newMockRegistry())
+			if err != nil {
+				t.Fatalf("NewServer() error = %v", err)
+			}
+			server.Router().RegisterFunc("HELLO", func(ctx *handler.Context, cmd *protocol.Command) (*protocol.Response, error) {
+				return protocol.NewResponse("HELLO").WithAction("REPLY").WithResult("OK").WithVersion("3.3"), nil
+			})
+			server.Router().RegisterFunc("SESSION CREATE", func(ctx *handler.Context, cmd *protocol.Command) (*protocol.Response, error) {
+				ctx.BindSession(&mockSession{id: "test"})
+				return protocol.NewResponse("SESSION").WithAction("STATUS").WithResult("OK"), nil
+			})
+			server.Router().RegisterFunc("STREAM FORWARD", func(ctx *handler.Context, cmd *protocol.Command) (*protocol.Response, error) {
+				l, err := net.Listen("tcp", "127.0.0.1:0")
+				if err != nil {
+					return nil, err
+				}
+				ctx.AddForwardListener(l)
+				return protocol.NewResponse("STREAM").WithAction("STATUS").WithResult("OK"), nil
+			})
+			// Sends back what arrives, like the destination of the stream would.
+			server.Router().RegisterFunc("STREAM CONNECT", func(ctx *handler.Context, cmd *protocol.Command) (*protocol.Response, error) {
+				buf := make([]byte, 64)
+				n, err := ctx.Conn.Read(buf)
+				if err != nil {
+					return nil, err
+				}
+				_, err = ctx.Conn.Write(buf[:n])
+				return nil, err
+			})
+
+			listener, err := net.Listen("tcp", "127.0.0.1:0")
+			if err != nil {
+				t.Fatalf("net.Listen() error = %v", err)
+			}
+			go server.Serve(listener)
+			defer server.Close()
+
+			conn, err := net.Dial("tcp", listener.Addr().String())
+			if err != nil {
+				t.Fatalf("net.Dial() error = %v", err)
+			}
+			defer conn.Close()
+			conn.SetDeadline(time.Now().Add(5 * time.Second))
+			reader := bufio.NewReader(conn)
+			conn.Write([]byte("HELLO VERSION MIN=3.0 MAX=3.3\n"))
+			if _, err := reader.ReadString('\n'); err != nil {
+				t.Fatalf("no HELLO reply: %v", err)
+			}
+			conn.Write([]byte(tt.command))
+			if tt.command != "" && tt.name != "stream" {
+				if _, err := reader.ReadString('\n'); err != nil {
+					t.Fatalf("no reply: %v", err)
+				}
+			}
+
+			time.Sleep(300 * time.Millisecond)
+			conn.Write([]byte("HELLO VERSION MIN=3.0 MAX=3.3\n"))
+			line, err := reader.ReadString('\n')
+			if open := err == nil && strings.HasPrefix(line, "HELLO"); open != tt.wantOpen {
+				t.Errorf("connection open = %v, want %v (got %q, %v)", open, tt.wantOpen, line, err)
+			}
+		})
+	}
+}
+
 func TestServer_HandshakeRequired(t *testing.T) {
 	registry := newMockRegistry()
 	config := DefaultConfig()
