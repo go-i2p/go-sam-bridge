@@ -226,20 +226,25 @@ func (c *Client) Connect(ctx context.Context) error {
 // Safe to call multiple times.
 func (c *Client) Close() error {
 	c.mu.Lock()
-	defer c.mu.Unlock()
-
 	if !c.connected {
+		c.mu.Unlock()
 		return nil
 	}
+	c.connected = false
+	sessions := c.sessions
+	c.sessions = make(map[string]*I2CPSession)
+	c.mu.Unlock()
 
-	// Close all active sessions
-	for id, sess := range c.sessions {
+	// Close all active sessions, without the lock as they unregister themselves
+	for _, sess := range sessions {
 		if err := sess.Close(); err != nil {
 			// Log but continue closing other sessions
 			_ = err // Suppress unused error
 		}
-		delete(c.sessions, id)
 	}
+
+	c.mu.Lock()
+	defer c.mu.Unlock()
 
 	// Stop the background ProcessIO pump before closing the client so the
 	// pump goroutine exits promptly instead of spinning on a closed client.
@@ -254,7 +259,6 @@ func (c *Client) Close() error {
 		c.i2cpClient = nil
 	}
 
-	c.connected = false
 	return nil
 }
 

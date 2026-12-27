@@ -154,8 +154,8 @@ func TestClient_Close_WithSessions(t *testing.T) {
 	client.connected = true // Simulate connected state
 
 	// Register some sessions
-	sess1 := &I2CPSession{samSessionID: "session-1", active: true}
-	sess2 := &I2CPSession{samSessionID: "session-2", active: true}
+	sess1 := &I2CPSession{client: client, samSessionID: "session-1", active: true}
+	sess2 := &I2CPSession{client: client, samSessionID: "session-2", active: true}
 	client.RegisterSession("session-1", sess1)
 	client.RegisterSession("session-2", sess2)
 
