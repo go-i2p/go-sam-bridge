@@ -32,6 +32,7 @@ func (a *clientI2CPProviderAdapter) CreateSessionForSAM(ctx context.Context, sam
 		FastReceive:            config.FastReceive,
 		ReduceIdleTime:         config.ReduceIdleTime,
 		CloseIdleTime:          config.CloseIdleTime,
+		ExistingDestination:    config.ExistingDestination,
 	}
 	return a.client.CreateSessionForSAM(ctx, samSessionID, i2cpConfig)
 }

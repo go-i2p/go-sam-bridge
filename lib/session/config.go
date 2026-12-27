@@ -7,6 +7,10 @@ import "time"
 // These options are set during SESSION CREATE and affect tunnel behavior.
 // See SAMv3.md section on SESSION CREATE for full option details.
 type SessionConfig struct {
+	// ExistingDestination is the destination that the session must use, followed
+	// by its private keys.
+	ExistingDestination []byte
+
 	// SignatureType specifies the signature algorithm for the destination.
 	// Default is 7 (Ed25519) per SAM specification recommendation.
 	// Valid values: 0=DSA_SHA1 (deprecated), 1-6=ECDSA/RSA, 7=Ed25519, 8=Ed25519ph.

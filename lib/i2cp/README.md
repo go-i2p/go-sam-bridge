@@ -817,8 +817,8 @@ type SessionConfig struct {
 	// CloseIdleTime closes session after idle (seconds, 0 = disabled).
 	CloseIdleTime int
 
-	// ExistingDestination is an existing private key to use.
-	// If nil, a new transient destination is generated.
+	// ExistingDestination is an existing destination to use, followed by its
+	// private keys. If nil, a new transient destination is generated.
 	ExistingDestination []byte
 }
 ```

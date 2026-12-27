@@ -381,6 +381,7 @@ func (c *Client) CreateSessionForSAM(ctx context.Context, samSessionID string, c
 		i2cpConfig.FastReceive = config.FastReceive
 		i2cpConfig.ReduceIdleTime = config.ReduceIdleTime
 		i2cpConfig.CloseIdleTime = config.CloseIdleTime
+		i2cpConfig.ExistingDestination = config.ExistingDestination
 	}
 
 	// Create the I2CP session
@@ -402,6 +403,7 @@ type SessionConfigFromSession = struct {
 	FastReceive            bool
 	ReduceIdleTime         int
 	CloseIdleTime          int
+	ExistingDestination    []byte
 }
 
 // I2CPSessionHandleFromSession is an alias for the session.I2CPSessionHandle interface.
