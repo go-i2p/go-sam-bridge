@@ -201,7 +201,9 @@ func createStreamManagerCallback(
 
 		switch sess.Style() {
 		case session.StyleStream:
-			wireStreamManager(deps, i2cpSess, sess.ID(), connector, acceptor, forwarder)
+			if streamManager := newStreamManager(deps, i2cpSess, sess.ID()); streamManager != nil {
+				wireStreamManager(deps, streamManager, sess, connector, acceptor, forwarder)
+			}
 		case session.StyleDatagram, session.StyleRaw, session.StyleDatagram2, session.StyleDatagram3:
 			wireDatagramConn(deps, i2cpSess, sess)
 		case session.StylePrimary, session.StyleMaster:
@@ -210,32 +212,43 @@ func createStreamManagerCallback(
 	}
 }
 
-// wireStreamManager creates and registers a StreamManager for a STREAM session.
-func wireStreamManager(
-	deps *Dependencies,
-	i2cpSess *i2cp.I2CPSession,
-	sessionID string,
-	connector *handler.StreamingConnector,
-	acceptor *handler.StreamingAcceptor,
-	forwarder *handler.StreamingForwarder,
-) {
+// newStreamManager creates the StreamManager of an I2CP session. There must be
+// only one, as it answers packets of streams it doesn't know with a reset.
+func newStreamManager(deps *Dependencies, i2cpSess *i2cp.I2CPSession, sessionID string) *gostreaming.StreamManager {
 	underlyingSession := i2cpSess.Session()
 	underlyingClient := deps.I2CPClient.I2CPClient()
 	if underlyingSession == nil || underlyingClient == nil {
-		deps.Logger.WithFields(logger.Fields{"pkg": "embedding", "func": "wireStreamManager", "sessionID": sessionID}).Warn("Cannot create StreamManager: no underlying I2CP session/client")
-		return
+		deps.Logger.WithFields(logger.Fields{"pkg": "embedding", "func": "newStreamManager", "sessionID": sessionID}).Warn("Cannot create StreamManager: no underlying I2CP session/client")
+		return nil
 	}
 
 	streamManager, err := gostreaming.NewStreamManagerFromSession(underlyingClient, underlyingSession)
 	if err != nil {
-		deps.Logger.WithFields(logger.Fields{"pkg": "embedding", "func": "wireStreamManager", "sessionID": sessionID}).WithError(err).Warn("Failed to create StreamManager from session")
-		return
+		deps.Logger.WithFields(logger.Fields{"pkg": "embedding", "func": "newStreamManager", "sessionID": sessionID}).WithError(err).Warn("Failed to create StreamManager from session")
+		return nil
 	}
+	i2cpSess.SetStreamCallbacks(streamManager.GetSessionCallbacks())
+	return streamManager
+}
 
+// wireStreamManager registers the StreamManager for a STREAM session.
+func wireStreamManager(
+	deps *Dependencies,
+	streamManager *gostreaming.StreamManager,
+	sess session.Session,
+	connector *handler.StreamingConnector,
+	acceptor *handler.StreamingAcceptor,
+	forwarder *handler.StreamingForwarder,
+) {
+	sessionID := sess.ID()
 	adapter, err := samstreaming.NewAdapter(streamManager)
 	if err != nil {
 		deps.Logger.WithFields(logger.Fields{"pkg": "embedding", "func": "wireStreamManager", "sessionID": sessionID}).WithError(err).Warn("Failed to create StreamManager adapter")
 		return
+	}
+
+	if configured, ok := sess.(interface{ Config() *session.SessionConfig }); ok && configured.Config() != nil {
+		adapter.SetListenPort(uint16(configured.Config().ListenPort))
 	}
 
 	connector.RegisterManager(sessionID, adapter)
@@ -290,10 +303,16 @@ func wirePrimarySession(
 		return
 	}
 
+	var streamManager *gostreaming.StreamManager
 	primary.SetSubsessionCreatedCallback(func(sub session.Session, _ *session.PrimarySessionImpl) {
 		switch sub.Style() {
 		case session.StyleStream:
-			wireStreamManager(deps, i2cpSess, sub.ID(), connector, acceptor, forwarder)
+			if streamManager == nil {
+				streamManager = newStreamManager(deps, i2cpSess, sess.ID())
+			}
+			if streamManager != nil {
+				wireStreamManager(deps, streamManager, sub, connector, acceptor, forwarder)
+			}
 		case session.StyleDatagram, session.StyleRaw, session.StyleDatagram2, session.StyleDatagram3:
 			wireDatagramConn(deps, i2cpSess, sub)
 		}

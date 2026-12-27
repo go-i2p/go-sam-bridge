@@ -28,6 +28,9 @@ import (
 //	streamingConnector.RegisterManager(sessionID, adapter)
 type Adapter struct {
 	manager *streaming.StreamManager
+
+	// listenPort is the LISTEN_PORT of the session, used by Listen for port 0.
+	listenPort uint16
 }
 
 // NewAdapter creates a new streaming adapter wrapping the given StreamManager.
@@ -43,6 +46,12 @@ func NewAdapter(manager *streaming.StreamManager) (*Adapter, error) {
 	}
 
 	return &Adapter{manager: manager}, nil
+}
+
+// SetListenPort sets the LISTEN_PORT of the session. Subsessions share a
+// manager, which has one listener per port.
+func (a *Adapter) SetListenPort(port uint16) {
+	a.listenPort = port
 }
 
 // LookupDestination resolves a hostname or B32 address to an I2P destination.
@@ -110,6 +119,10 @@ func (a *Adapter) Dial(dest interface{}, port uint16, mtu int) (net.Conn, error)
 func (a *Adapter) Listen(port uint16, mtu int) (net.Listener, error) {
 	if a.manager == nil {
 		return nil, fmt.Errorf("adapter not initialized")
+	}
+
+	if port == 0 {
+		port = a.listenPort
 	}
 
 	listener, err := streaming.ListenWithManager(a.manager, port, mtu)
