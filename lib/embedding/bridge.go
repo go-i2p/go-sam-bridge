@@ -42,6 +42,7 @@ type Bridge struct {
 	server         *bridge.Server
 	embeddedRouter embedded.EmbeddedRouter
 	udpListener    *datagram.UDPListener
+	addressBookDir string // of the embedded router
 
 	mu       sync.Mutex
 	running  atomic.Bool
@@ -65,7 +66,8 @@ func New(opts ...Option) (*Bridge, error) {
 
 	deps := newDependencies(cfg)
 
-	embeddedRouter, err := createEmbeddedRouter(cfg)
+	routercfg := config.DefaultRouterConfig()
+	embeddedRouter, err := createEmbeddedRouter(cfg, routercfg)
 	if err != nil {
 		return nil, err
 	}
@@ -73,8 +75,12 @@ func New(opts ...Option) (*Bridge, error) {
 	// The SAM bridge inherently needs an I2CP session to survive. When an
 	// embedded router is started, always configure an I2CP client for the SAM
 	// API to use so sessions get I2CP transports once the router is ready.
+	var addressBookDir string
 	if embeddedRouter != nil {
 		if err := ensureEmbeddedI2CP(cfg, deps); err != nil {
+			return nil, err
+		}
+		if addressBookDir, err = ensureEmbeddedAddressBook(cfg, deps, routercfg.WorkingDir); err != nil {
 			return nil, err
 		}
 	}
@@ -97,6 +103,7 @@ func New(opts ...Option) (*Bridge, error) {
 		server:         server,
 		embeddedRouter: embeddedRouter,
 		udpListener:    udpListener,
+		addressBookDir: addressBookDir,
 		done:           make(chan struct{}),
 	}, nil
 }
@@ -140,13 +147,12 @@ func registerHandlers(cfg *Config, server *bridge.Server, deps *Dependencies) {
 }
 
 // createEmbeddedRouter creates an embedded router if needed.
-func createEmbeddedRouter(cfg *Config) (embedded.EmbeddedRouter, error) {
+func createEmbeddedRouter(cfg *Config, routercfg *config.RouterConfig) (embedded.EmbeddedRouter, error) {
 	bridgeConfig := cfg.toBridgeConfig()
 	if !checkPortAvailable(bridgeConfig.I2CPAddr) {
 		return nil, nil
 	}
 
-	routercfg := config.DefaultRouterConfig()
 	routercfg.I2CP.Address = bridgeConfig.I2CPAddr
 
 	router, err := embedded.NewStandardEmbeddedRouter(routercfg)
@@ -171,13 +177,7 @@ func createEmbeddedRouter(cfg *Config) (embedded.EmbeddedRouter, error) {
 // Existing user-provided I2CPClient/I2CPProvider values are preserved.
 func ensureEmbeddedI2CP(cfg *Config, deps *Dependencies) error {
 	if cfg.I2CPClient == nil {
-		cfg.I2CPClient = i2cp.NewClient(&i2cp.ClientConfig{
-			RouterAddr:     cfg.I2CPAddr,
-			Username:       cfg.I2CPUsername,
-			Password:       cfg.I2CPPassword,
-			ConnectTimeout: cfg.EmbeddedRouterTimeout,
-			SessionTimeout: cfg.EmbeddedRouterTimeout,
-		})
+		cfg.I2CPClient = newEmbeddedI2CPClient(cfg)
 		deps.I2CPClient = cfg.I2CPClient
 	}
 	if cfg.I2CPProvider == nil {
@@ -185,6 +185,17 @@ func ensureEmbeddedI2CP(cfg *Config, deps *Dependencies) error {
 		deps.I2CPProvider = cfg.I2CPProvider
 	}
 	return nil
+}
+
+// newEmbeddedI2CPClient creates an unconnected client for the embedded router.
+func newEmbeddedI2CPClient(cfg *Config) *i2cp.Client {
+	return i2cp.NewClient(&i2cp.ClientConfig{
+		RouterAddr:     cfg.I2CPAddr,
+		Username:       cfg.I2CPUsername,
+		Password:       cfg.I2CPPassword,
+		ConnectTimeout: cfg.EmbeddedRouterTimeout,
+		SessionTimeout: cfg.EmbeddedRouterTimeout,
+	})
 }
 
 // Start begins serving SAM connections.
@@ -214,6 +225,9 @@ func (b *Bridge) Start(ctx context.Context) error {
 
 	b.running.Store(true)
 	b.watchContext(runCtx)
+	if b.embeddedRouter != nil {
+		go b.updateAddressBook(runCtx)
+	}
 
 	b.deps.Logger.WithFields(logger.Fields{"pkg": "embedding", "func": "Bridge.Start", "addr": b.config.ListenAddr}).Info("SAM bridge started")
 
