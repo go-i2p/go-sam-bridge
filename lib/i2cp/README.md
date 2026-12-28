@@ -136,8 +136,10 @@ type Client struct {
 Client wraps the go-i2cp client to provide a SAM-friendly interface. It manages
 the connection to the I2P router and session lifecycle.
 
-Thread-safety: All methods are safe for concurrent use. The Client maintains a
-single connection to the I2P router and multiplexes all SAM sessions over it.
+Thread-safety: All methods are safe for concurrent use. Sessions from
+CreateSessionForSAM have a connection of their own, as in Java I2P: routers keep
+one session per connection, and close the connection when its session is
+destroyed.
 
 #### func  NewClient
 
@@ -616,6 +618,14 @@ func (sess *I2CPSession) DestinationBase64() string
 ```
 DestinationBase64 returns the base64-encoded destination. Implements
 session.I2CPSessionHandle interface.
+
+#### func (*I2CPSession) I2CPClient
+
+```go
+func (sess *I2CPSession) I2CPClient() *go_i2cp.Client
+```
+I2CPClient returns the go-i2cp client that this session uses. Returns nil if it
+is not connected.
 
 #### func (*I2CPSession) IsActive
 

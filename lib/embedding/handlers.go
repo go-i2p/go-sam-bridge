@@ -216,7 +216,7 @@ func createStreamManagerCallback(
 // only one, as it answers packets of streams it doesn't know with a reset.
 func newStreamManager(deps *Dependencies, i2cpSess *i2cp.I2CPSession, sessionID string) *gostreaming.StreamManager {
 	underlyingSession := i2cpSess.Session()
-	underlyingClient := deps.I2CPClient.I2CPClient()
+	underlyingClient := i2cpSess.I2CPClient()
 	if underlyingSession == nil || underlyingClient == nil {
 		deps.Logger.WithFields(logger.Fields{"pkg": "embedding", "func": "newStreamManager", "sessionID": sessionID}).Warn("Cannot create StreamManager: no underlying I2CP session/client")
 		return nil

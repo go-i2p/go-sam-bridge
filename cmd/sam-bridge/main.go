@@ -259,7 +259,7 @@ func createHandlerRegistrar(i2cpClient *i2cp.Client) embedding.HandlerRegistrarF
 			}
 
 			underlyingSession := i2cpSess.Session()
-			underlyingClient := i2cpClient.I2CPClient()
+			underlyingClient := i2cpSess.I2CPClient()
 			if underlyingSession == nil || underlyingClient == nil {
 				log.WithFields(logger.Fields{"pkg": pkg, "func": fn, "sessionID": sess.ID()}).Warn("Cannot create StreamManager: no underlying I2CP session/client")
 				return
