@@ -214,7 +214,7 @@ func (s *Server) handleConnection(conn net.Conn) {
 		}
 
 		// Read and parse command
-		cmd, shouldReturn := s.readAndParseCommand(c)
+		cmd, shouldReturn := s.readAndParseCommand(ctx, c)
 		if shouldReturn {
 			return
 		}
@@ -241,13 +241,10 @@ func (s *Server) handleConnection(conn net.Conn) {
 // readAndParseCommand reads a line and parses it as a SAM command.
 // Returns (cmd, shouldReturn). If shouldReturn is true, caller should return.
 // If cmd is nil and shouldReturn is false, there was a parse error that was handled.
-func (s *Server) readAndParseCommand(c *Connection) (*protocol.Command, bool) {
+func (s *Server) readAndParseCommand(ctx *handler.Context, c *Connection) (*protocol.Command, bool) {
 	// Set read deadline based on state
-	deadline := s.getDeadline(c)
-	if !deadline.IsZero() {
-		if err := c.SetReadDeadline(deadline); err != nil {
-			return nil, true
-		}
+	if err := c.SetReadDeadline(s.getDeadline(ctx, c)); err != nil {
+		return nil, true
 	}
 
 	// Read command line
@@ -260,6 +257,11 @@ func (s *Server) readAndParseCommand(c *Connection) (*protocol.Command, bool) {
 	}
 
 	c.UpdateActivity()
+
+	// The command may turn the connection into a stream, which has no deadline.
+	if err := c.SetReadDeadline(time.Time{}); err != nil {
+		return nil, true
+	}
 
 	// Parse command
 	cmd, err := s.parser.Parse(line)
@@ -305,7 +307,13 @@ func (s *Server) syncContextState(ctx *handler.Context, c *Connection) {
 }
 
 // getDeadline returns the appropriate read deadline for the connection state.
-func (s *Server) getDeadline(c *Connection) time.Time {
+// A connection that holds a session or a STREAM FORWARD has none: closing it
+// ends them, and the client has no reason to send anything on it.
+func (s *Server) getDeadline(ctx *handler.Context, c *Connection) time.Time {
+	if ctx.Session != nil || len(ctx.ForwardListeners) > 0 {
+		return time.Time{}
+	}
+
 	var timeout time.Duration
 
 	switch c.State() {
