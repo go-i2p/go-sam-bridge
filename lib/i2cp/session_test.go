@@ -99,6 +99,24 @@ func TestI2CPSession_SetCallbacks(t *testing.T) {
 	}
 }
 
+func TestI2CPSession_SetStreamCallbacks(t *testing.T) {
+	sess := &I2CPSession{}
+	var got string
+	sess.SetStreamCallbacks(go_i2cp.SessionCallbacks{
+		OnMessage: func(_ *go_i2cp.Session, _ *go_i2cp.Destination, protocol uint8, _, _ uint16, payload *go_i2cp.Stream) {
+			if protocol == 6 {
+				got = payload.String()
+			}
+		},
+	})
+
+	sess.onMessage(nil, nil, 6, 0, 80, go_i2cp.NewStream([]byte("data")))
+
+	if got != "data" {
+		t.Errorf("stream manager got %q, want %q", got, "data")
+	}
+}
+
 func TestI2CPSession_Close_Inactive(t *testing.T) {
 	sess := &I2CPSession{
 		active: false,

@@ -42,6 +42,9 @@ type I2CPSession struct {
 	// callbacks holds session-level callbacks.
 	callbacks *SessionCallbacks
 
+	// streamCallbacks are those of the StreamManager that uses this session.
+	streamCallbacks go_i2cp.SessionCallbacks
+
 	// tunnelReady is closed when tunnels are built and ready.
 	// Per SAMv3.md: "the router builds tunnels before responding with SESSION STATUS"
 	// ISSUE-003: Used to block SESSION STATUS response until tunnels are ready.
@@ -333,12 +336,25 @@ func (sess *I2CPSession) SetCallbacks(callbacks *SessionCallbacks) {
 	sess.callbacks = callbacks
 }
 
+// SetStreamCallbacks sets the callbacks of the StreamManager that uses this
+// session. Without them it does not receive anything.
+func (sess *I2CPSession) SetStreamCallbacks(callbacks go_i2cp.SessionCallbacks) {
+	sess.mu.Lock()
+	defer sess.mu.Unlock()
+	sess.streamCallbacks = callbacks
+}
+
 // onMessage handles incoming messages from the I2CP session.
 // Matches go-i2cp SessionCallbacks.OnMessage signature.
 func (sess *I2CPSession) onMessage(session *go_i2cp.Session, srcDest *go_i2cp.Destination, protocol uint8, srcPort, destPort uint16, payload *go_i2cp.Stream) {
 	sess.mu.RLock()
 	callbacks := sess.callbacks
+	onStreamMessage := sess.streamCallbacks.OnMessage
 	sess.mu.RUnlock()
+
+	if onStreamMessage != nil && payload != nil {
+		onStreamMessage(session, srcDest, protocol, srcPort, destPort, payload)
+	}
 
 	if callbacks != nil && callbacks.OnMessage != nil {
 		// Convert Stream to []byte for our callback interface
@@ -360,7 +376,12 @@ func (sess *I2CPSession) onStatus(session *go_i2cp.Session, status go_i2cp.Sessi
 	sess.mu.RLock()
 	callbacks := sess.callbacks
 	dest := sess.destination
+	onStreamStatus := sess.streamCallbacks.OnStatus
 	sess.mu.RUnlock()
+
+	if onStreamStatus != nil {
+		onStreamStatus(session, status)
+	}
 
 	// I2CP_SESSION_STATUS_CREATED means session created successfully
 	if status == go_i2cp.I2CP_SESSION_STATUS_CREATED && callbacks != nil && callbacks.OnCreated != nil {
@@ -418,7 +439,12 @@ func (sess *I2CPSession) IsTunnelReady() bool {
 func (sess *I2CPSession) onMessageStatus(session *go_i2cp.Session, messageId uint32, status go_i2cp.SessionMessageStatus, size, nonce uint32) {
 	sess.mu.RLock()
 	callbacks := sess.callbacks
+	onStreamMessageStatus := sess.streamCallbacks.OnMessageStatus
 	sess.mu.RUnlock()
+
+	if onStreamMessageStatus != nil {
+		onStreamMessageStatus(session, messageId, status, size, nonce)
+	}
 
 	if callbacks != nil && callbacks.OnMessageStatus != nil {
 		callbacks.OnMessageStatus(nonce, int(status))
@@ -437,6 +463,13 @@ func (sess *I2CPSession) onDestination(session *go_i2cp.Session, requestId uint3
 
 	for _, ch := range chs {
 		ch <- dest
+	}
+
+	sess.mu.RLock()
+	onStreamDestination := sess.streamCallbacks.OnDestination
+	sess.mu.RUnlock()
+	if !ok && onStreamDestination != nil {
+		onStreamDestination(session, requestId, address, dest)
 	}
 }
 

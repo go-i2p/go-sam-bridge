@@ -135,20 +135,6 @@ func (c *Context) CloseForwardListeners() {
 	c.ForwardListeners = nil
 }
 
-// StartForwarding starts bidirectional data forwarding between the control
-// socket and the I2P stream connection. Per SAMv3.md: "all remaining data
-// passing through the current socket is forwarded from and to the connected
-// I2P destination peer."
-//
-// This method is called after STREAM CONNECT or STREAM ACCEPT succeeds.
-// It spawns a background goroutine to perform the forwarding.
-func (c *Context) StartForwarding() {
-	if c.StreamConn == nil || c.Conn == nil {
-		return
-	}
-	go c.ForwardData(c.StreamConn)
-}
-
 // ForwardData performs bidirectional data forwarding between the control
 // socket (Conn) and the I2P stream connection (i2pConn).
 // This function runs until either connection is closed or encounters an error.

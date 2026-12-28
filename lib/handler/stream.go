@@ -110,11 +110,7 @@ func (h *StreamHandler) handleConnect(ctx *Context, cmd *protocol.Command) (*pro
 		return response, err
 	}
 
-	// Per SAMv3.md: "all remaining data passing through the current socket
-	// is forwarded from and to the connected I2P destination peer."
-	// Start bidirectional forwarding in background goroutine.
-	ctx.StartForwarding()
-
+	// The server forwards the data after it sent the response.
 	return response, nil
 }
 
@@ -225,13 +221,7 @@ func (h *StreamHandler) handleAccept(ctx *Context, cmd *protocol.Command) (*prot
 		return response, err
 	}
 
-	// Per SAMv3.md: after accept, "all remaining data passing through the
-	// current socket is forwarded from and to the connected I2P destination peer."
-	// Start bidirectional forwarding in background goroutine.
-	if ctx.StreamConn != nil {
-		ctx.StartForwarding()
-	}
-
+	// The server forwards the data after it sent the response.
 	return response, nil
 }
 

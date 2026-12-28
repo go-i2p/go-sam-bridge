@@ -2,6 +2,7 @@ package bridge
 
 import (
 	"bufio"
+	"io"
 	"net"
 	"strings"
 	"sync"
@@ -792,4 +793,56 @@ func TestSendPing(t *testing.T) {
 			}
 		})
 	}
+}
+
+// TestServer_StreamData verifies that data gets through a stream in both
+// directions, after the reply and also if it was sent with the command.
+func TestServer_StreamData(t *testing.T) {
+	server, err := NewServer(DefaultConfig(), newMockRegistry())
+	if err != nil {
+		t.Fatalf("NewServer() error = %v", err)
+	}
+	server.Router().RegisterFunc("HELLO", func(ctx *handler.Context, cmd *protocol.Command) (*protocol.Response, error) {
+		return protocol.NewResponse("HELLO").WithAction("REPLY").WithResult("OK").WithVersion("3.3"), nil
+	})
+	server.Router().RegisterFunc("STREAM CONNECT", func(ctx *handler.Context, cmd *protocol.Command) (*protocol.Response, error) {
+		stream, peer := net.Pipe()
+		ctx.SetStreamConn(stream)
+		go func() {
+			defer peer.Close()
+			_, _ = peer.Write([]byte("welcome\n"))
+			_, _ = io.Copy(peer, peer)
+		}()
+		return protocol.NewResponse("STREAM").WithAction("STATUS").WithResult("OK"), nil
+	})
+
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("net.Listen() error = %v", err)
+	}
+	go server.Serve(listener)
+	defer server.Close()
+
+	conn, err := net.Dial("tcp", listener.Addr().String())
+	if err != nil {
+		t.Fatalf("net.Dial() error = %v", err)
+	}
+	defer conn.Close()
+	conn.SetDeadline(time.Now().Add(5 * time.Second))
+	reader := bufio.NewReader(conn)
+	expect := func(want string) {
+		t.Helper()
+		if line, err := reader.ReadString('\n'); err != nil || !strings.HasPrefix(line, want) {
+			t.Fatalf("got %q, %v, want %q", line, err, want)
+		}
+	}
+
+	conn.Write([]byte("HELLO VERSION MIN=3.0 MAX=3.3\n"))
+	expect("HELLO REPLY RESULT=OK")
+	conn.Write([]byte("STREAM CONNECT ID=test DESTINATION=test.i2p\nearly\n"))
+	expect("STREAM STATUS RESULT=OK")
+	expect("welcome")
+	expect("early")
+	conn.Write([]byte("late\n"))
+	expect("late")
 }

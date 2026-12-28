@@ -283,10 +283,11 @@ func (s *Server) processCommand(ctx *handler.Context, c *Connection, cmd *protoc
 			return true
 		}
 	}
-	// If forwarding has started (after STREAM CONNECT/ACCEPT), the socket
-	// is now a raw data pipe. Exit the command loop so the bridge does not
-	// compete with ForwardData's io.Copy as a second reader on the same conn.
+	// After STREAM CONNECT/ACCEPT, the socket is a raw data pipe. Forward here
+	// until the stream ends, as the connection is closed when the loop exits.
 	if ctx.HasStreamConn() {
+		ctx.Conn = bufferedConn{ctx.Conn, c.Reader()}
+		_ = ctx.ForwardData(ctx.StreamConn)
 		return true
 	}
 	return false
@@ -630,3 +631,11 @@ func (s *Server) SendPing(c *Connection, text string) error {
 	_, err := c.WriteLine(pingCmd)
 	return err
 }
+
+// bufferedConn also reads what arrived together with the last command.
+type bufferedConn struct {
+	net.Conn
+	reader io.Reader
+}
+
+func (c bufferedConn) Read(b []byte) (int, error) { return c.reader.Read(b) }
