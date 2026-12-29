@@ -175,6 +175,12 @@ func (b *BaseSession) SetI2CPSession(i2cp I2CPSessionHandle) {
 	b.i2cpSession = i2cp
 }
 
+// SetI2CPHandle sets the I2CP session that is closed with this session. All types
+// of sessions have it, while some replace SetI2CPSession.
+func (b *BaseSession) SetI2CPHandle(i2cp I2CPSessionHandle) {
+	b.SetI2CPSession(i2cp)
+}
+
 // I2CPSession returns the I2CP session handle, if set.
 func (b *BaseSession) I2CPSession() I2CPSessionHandle {
 	b.mu.RLock()
