@@ -18,8 +18,8 @@ github.com/go-i2p/elgamal v0.1.70001 h1:VJhHyf2k6wXAUvxTGKp+79RdT6XckcldHeXaOks4
 github.com/go-i2p/elgamal v0.1.70001/go.mod h1:rLYRtKMa6JbkiYzSkJhfu8kYe+Xadq/l4Hr4tryEE8M=
 github.com/go-i2p/go-datagrams v0.1.70002-0.20261201012752-5983b36ab557 h1:3etj6ugrrfdaff1wSPwiZuLBSwgGSjM8N0+ngx/3Vow=
 github.com/go-i2p/go-datagrams v0.1.70002-0.20261201012752-5983b36ab557/go.mod h1:mHnrCIxklzsLwAadClFCJrA9pl6l6RU1dE+0pHssctk=
-github.com/go-i2p/go-i2cp v0.1.70002-0.20261119225148-663cb449c60a h1:gvK21uwPwmvxcj9XEmpMOBuKNwEdA0O9iJX9+Jarr/c=
-github.com/go-i2p/go-i2cp v0.1.70002-0.20261119225148-663cb449c60a/go.mod h1:lWbXBJp4My+u6l50dzLAi3P7wj5tzP+cGV/BPrDnYgI=
+github.com/go-i2p/go-i2cp v0.1.70002-0.20261228164016-6c0676aaed9f h1:XBnaqtI9lpqWBJurA629XiF4RJRilIj+GkGrlKO/2Jo=
+github.com/go-i2p/go-i2cp v0.1.70002-0.20261228164016-6c0676aaed9f/go.mod h1:lWbXBJp4My+u6l50dzLAi3P7wj5tzP+cGV/BPrDnYgI=
 github.com/go-i2p/go-i2p v0.1.70002-0.20261221235522-b8ef57c74209 h1:GX+mFVFXuVVaj7zZ+0I871ynQa0/MrxtCu6zAQNs52w=
 github.com/go-i2p/go-i2p v0.1.70002-0.20261221235522-b8ef57c74209/go.mod h1:oN2ufuoprIBckcB7l1ykWa6xPMVC8RnWorpQCcw6udM=
 github.com/go-i2p/go-nat-listener v0.1.70002-0.20261015233531-1e3cbd432928 h1:VgfHe1UIY/Vz7bK+jFkBKYEIho1Hi22rBUxV5GIoW80=
