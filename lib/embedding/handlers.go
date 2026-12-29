@@ -244,6 +244,12 @@ func newStreamManager(deps *Dependencies, i2cpSess *i2cp.I2CPSession, sessionID 
 		return nil
 	}
 	i2cpSess.SetStreamCallbacks(streamManager.GetSessionCallbacks())
+	if done := i2cpSess.Done(); done != nil {
+		go func() {
+			<-done
+			_ = streamManager.Close()
+		}()
+	}
 	return streamManager
 }
 

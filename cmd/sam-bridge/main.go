@@ -289,6 +289,12 @@ func createHandlerRegistrar(i2cpClient *i2cp.Client) embedding.HandlerRegistrarF
 			streamConnector.RegisterManager(sess.ID(), adapter)
 			streamAcceptor.RegisterManager(sess.ID(), adapter)
 			streamForwarder.RegisterManager(sess.ID(), adapter)
+			if i2cpSess.Done() != nil {
+				go func() {
+					<-i2cpSess.Done()
+					_ = streamManager.Close()
+				}()
+			}
 
 			log.WithFields(logger.Fields{"pkg": pkg, "func": fn, "sessionID": sess.ID()}).Debug("Registered StreamManager for STREAM session")
 		})

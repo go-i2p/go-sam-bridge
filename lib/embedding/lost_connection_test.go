@@ -54,9 +54,10 @@ func newCorruptingRelay(t *testing.T, router string) (address string, corrupt fu
 	}
 }
 
-// TestLostRouterConnectionClosesSession verifies that the control socket of a
-// session is closed at once when its router connection is lost, and not before.
-func TestLostRouterConnectionClosesSession(t *testing.T) {
+// newLostConnectionSession creates a PRIMARY session on a router connection that
+// can be corrupted, and returns the client side of its control socket.
+func newLostConnectionSession(t *testing.T, acceptor *handler.StreamingAcceptor) (*session.PrimarySessionImpl, net.Conn, func()) {
+	t.Helper()
 	server, err := router_i2cp.NewServer(&router_i2cp.ServerConfig{
 		ListenAddr:  "127.0.0.1:0",
 		Network:     "tcp",
@@ -68,7 +69,7 @@ func TestLostRouterConnectionClosesSession(t *testing.T) {
 	if err := server.Start(); err != nil {
 		t.Fatalf("Start failed: %v", err)
 	}
-	defer func() { _ = server.Stop() }()
+	t.Cleanup(func() { _ = server.Stop() })
 
 	address, corrupt := newCorruptingRelay(t, server.Addr().String())
 	client := i2cp.NewClient(&i2cp.ClientConfig{
@@ -79,20 +80,28 @@ func TestLostRouterConnectionClosesSession(t *testing.T) {
 	if err := client.Connect(context.Background()); err != nil {
 		t.Fatalf("Connect failed: %v", err)
 	}
-	defer func() { _ = client.Close() }()
+	t.Cleanup(func() { _ = client.Close() })
 
 	handle, err := client.CreateSessionForSAM(context.Background(), "test", nil)
 	if err != nil {
 		t.Fatalf("CreateSessionForSAM failed: %v", err)
 	}
 	control, conn := net.Pipe()
-	defer func() { _ = control.Close() }()
+	t.Cleanup(func() { _ = control.Close() })
 	sess := session.NewPrimarySession("test", nil, conn, nil)
 	sess.SetI2CPSession(handle)
+	sess.Activate()
 
 	deps := &Dependencies{I2CPClient: client, Logger: logger.GetGoI2PLogger()}
 	createStreamManagerCallback(deps, handler.NewStreamingConnector(),
-		handler.NewStreamingAcceptor(), handler.NewStreamingForwarder(), nil)(sess, handle)
+		acceptor, handler.NewStreamingForwarder(), nil)(sess, handle)
+	return sess, control, corrupt
+}
+
+// TestLostRouterConnectionClosesSession verifies that the control socket of a
+// session is closed at once when its router connection is lost, and not before.
+func TestLostRouterConnectionClosesSession(t *testing.T) {
+	_, control, corrupt := newLostConnectionSession(t, handler.NewStreamingAcceptor())
 
 	_ = control.SetReadDeadline(time.Now().Add(300 * time.Millisecond))
 	if _, err := control.Read(make([]byte, 1)); err == io.EOF {
@@ -104,5 +113,45 @@ func TestLostRouterConnectionClosesSession(t *testing.T) {
 	_ = control.SetReadDeadline(time.Now().Add(2 * time.Second))
 	if _, err := control.Read(make([]byte, 1)); err != io.EOF {
 		t.Errorf("read from the control socket: %v, want EOF", err)
+	}
+}
+
+// TestEndedSessionEndsAccept verifies that a STREAM ACCEPT stops waiting at once
+// when the session is closed or loses its router connection, and not before.
+func TestEndedSessionEndsAccept(t *testing.T) {
+	for name, end := range map[string]func(*session.PrimarySessionImpl, func()){
+		"closed": func(sess *session.PrimarySessionImpl, _ func()) { _ = sess.Close() },
+		"lost":   func(_ *session.PrimarySessionImpl, corrupt func()) { corrupt() },
+	} {
+		t.Run(name, func(t *testing.T) {
+			acceptor := handler.NewStreamingAcceptor()
+			sess, _, corrupt := newLostConnectionSession(t, acceptor)
+			sub, err := sess.AddSubsession("sub", session.StyleStream, session.SubsessionOptions{})
+			if err != nil {
+				t.Fatalf("AddSubsession failed: %v", err)
+			}
+
+			ended := make(chan error, 1)
+			go func() {
+				_, _, err := acceptor.Accept(sub)
+				ended <- err
+			}()
+			select {
+			case err := <-ended:
+				t.Fatalf("Accept ended too early: %v", err)
+			case <-time.After(300 * time.Millisecond):
+			}
+
+			end(sess, corrupt)
+
+			select {
+			case err := <-ended:
+				if err == nil {
+					t.Error("Accept returned a connection")
+				}
+			case <-time.After(2 * time.Second):
+				t.Error("Accept is still waiting")
+			}
+		})
 	}
 }
