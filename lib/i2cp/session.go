@@ -42,6 +42,10 @@ type I2CPSession struct {
 	// onClose releases the connection of a session that has its own.
 	onClose func()
 
+	// done is closed when a session that has its own connection is closed or
+	// loses the connection.
+	done chan struct{}
+
 	// callbacks holds session-level callbacks.
 	callbacks *SessionCallbacks
 
@@ -267,14 +271,28 @@ func (sess *I2CPSession) Close() error {
 	session := sess.session
 	callbacks := sess.callbacks
 	onClose := sess.onClose
+	done := sess.done
 	sess.mu.Unlock()
 
-	if onClose != nil {
+	lost := false
+	select {
+	case <-done:
+		lost = true
+	default:
+	}
+
+	if lost {
+		// Don't wait for an answer of the router, it can't be read any more.
+		go func() {
+			defer onClose()
+			_ = session.Close()
+		}()
+	} else if onClose != nil {
 		defer onClose()
 	}
 
 	// Close the I2CP session (outside of lock to prevent deadlock)
-	if session != nil {
+	if session != nil && !lost {
 		if err := session.Close(); err != nil {
 			return fmt.Errorf("failed to close I2CP session: %w", err)
 		}
@@ -286,6 +304,14 @@ func (sess *I2CPSession) Close() error {
 	}
 
 	return nil
+}
+
+// Done returns a channel that is closed when the session is closed or loses its
+// connection to the router. It is nil for sessions that share a connection.
+func (sess *I2CPSession) Done() <-chan struct{} {
+	sess.mu.RLock()
+	defer sess.mu.RUnlock()
+	return sess.done
 }
 
 // IsActive returns true if the session is active.

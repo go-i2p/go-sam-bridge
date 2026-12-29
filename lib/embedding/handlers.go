@@ -190,6 +190,8 @@ func createStreamManagerCallback(
 			return
 		}
 
+		closeWithRouterConnection(sess, i2cpSess)
+
 		// Wire LeasesetLookupProvider on first I2CP session (AUDIT: NAMING OPTIONS wiring)
 		if !leasesetWired && namingHandler != nil {
 			if adapter, err := i2cp.NewLeasesetAdapter(i2cpSess); err == nil {
@@ -210,6 +212,20 @@ func createStreamManagerCallback(
 			wirePrimarySession(deps, i2cpSess, sess, connector, acceptor, forwarder)
 		}
 	}
+}
+
+// closeWithRouterConnection closes the SAM session, and with it the control
+// socket, when its router connection is lost. That tells the client that it needs
+// a new session.
+func closeWithRouterConnection(sess session.Session, i2cpSess *i2cp.I2CPSession) {
+	done := i2cpSess.Done()
+	if done == nil {
+		return
+	}
+	go func() {
+		<-done
+		_ = sess.Close()
+	}()
 }
 
 // newStreamManager creates the StreamManager of an I2CP session. There must be
