@@ -39,6 +39,9 @@ type I2CPSession struct {
 	// created is when the session was created.
 	created time.Time
 
+	// onClose releases the connection of a session that has its own.
+	onClose func()
+
 	// callbacks holds session-level callbacks.
 	callbacks *SessionCallbacks
 
@@ -263,7 +266,12 @@ func (sess *I2CPSession) Close() error {
 	// go-i2cp's Close() invokes status callbacks which try to acquire our lock.
 	session := sess.session
 	callbacks := sess.callbacks
+	onClose := sess.onClose
 	sess.mu.Unlock()
+
+	if onClose != nil {
+		defer onClose()
+	}
 
 	// Close the I2CP session (outside of lock to prevent deadlock)
 	if session != nil {
@@ -320,6 +328,15 @@ func (sess *I2CPSession) Session() *go_i2cp.Session {
 	sess.mu.RLock()
 	defer sess.mu.RUnlock()
 	return sess.session
+}
+
+// I2CPClient returns the go-i2cp client that this session uses.
+// Returns nil if it is not connected.
+func (sess *I2CPSession) I2CPClient() *go_i2cp.Client {
+	if sess.client == nil {
+		return nil
+	}
+	return sess.client.I2CPClient()
 }
 
 // Config returns the session configuration.

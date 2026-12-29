@@ -30,8 +30,9 @@ var _ = (*go_i2cp.Client)(nil)
 // It manages the connection to the I2P router and session lifecycle.
 //
 // Thread-safety: All methods are safe for concurrent use.
-// The Client maintains a single connection to the I2P router and
-// multiplexes all SAM sessions over it.
+// Sessions from CreateSessionForSAM have a connection of their own, as in
+// Java I2P: routers keep one session per connection, and close the connection
+// when its session is destroyed.
 type Client struct {
 	mu sync.RWMutex
 
@@ -387,8 +388,33 @@ func (c *Client) CreateSessionForSAM(ctx context.Context, samSessionID string, c
 		i2cpConfig.CloseIdleTime = config.CloseIdleTime
 	}
 
-	// Create the I2CP session
-	return c.CreateSession(ctx, samSessionID, i2cpConfig)
+	return c.createSessionWithConnection(ctx, samSessionID, i2cpConfig)
+}
+
+// createSessionWithConnection creates a session on a new connection, which is
+// closed together with the session.
+func (c *Client) createSessionWithConnection(ctx context.Context, samSessionID string, config *SessionConfig) (*I2CPSession, error) {
+	conn := NewClient(c.config)
+	conn.SetCallbacks(&ClientCallbacks{
+		OnDisconnected: func(error) { c.UnregisterSession(samSessionID) },
+	})
+	if err := conn.Connect(ctx); err != nil {
+		return nil, err
+	}
+	sess, err := conn.CreateSession(ctx, samSessionID, config)
+	if err != nil {
+		_ = conn.Close()
+		return nil, err
+	}
+
+	sess.mu.Lock()
+	sess.onClose = func() {
+		c.UnregisterSession(samSessionID)
+		_ = conn.Close()
+	}
+	sess.mu.Unlock()
+	c.RegisterSession(samSessionID, sess)
+	return sess, nil
 }
 
 // SessionConfigFromSession is an alias type for session package configs.
