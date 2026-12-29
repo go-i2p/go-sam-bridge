@@ -348,13 +348,13 @@ func (f *StreamingForwarder) Forward(sess session.Session, host string, port int
 	f.forwarders[sess.ID()] = state
 
 	// Start forwarding goroutine
-	go f.forwardLoop(ctx, state)
+	go f.forwardLoop(ctx, sess.ID(), state)
 
 	return listener, nil
 }
 
-// forwardLoop accepts connections and forwards them.
-func (f *StreamingForwarder) forwardLoop(ctx context.Context, state *forwardState) {
+// forwardLoop accepts connections and forwards them until the listener is closed.
+func (f *StreamingForwarder) forwardLoop(ctx context.Context, sessionID string, state *forwardState) {
 	for {
 		select {
 		case <-ctx.Done():
@@ -364,15 +364,21 @@ func (f *StreamingForwarder) forwardLoop(ctx context.Context, state *forwardStat
 
 		conn, err := state.listener.Accept()
 		if err != nil {
-			select {
-			case <-ctx.Done():
-				return
-			default:
-				continue
-			}
+			f.endForward(sessionID, state)
+			return
 		}
 
 		go f.handleForward(ctx, conn, state)
+	}
+}
+
+// endForward lets the session forward again after its listener was closed, which
+// happens when the client closes the socket of STREAM FORWARD.
+func (f *StreamingForwarder) endForward(sessionID string, state *forwardState) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.forwarders[sessionID] == state {
+		delete(f.forwarders, sessionID)
 	}
 }
 
