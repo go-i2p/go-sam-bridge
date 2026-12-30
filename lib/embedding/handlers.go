@@ -1,6 +1,9 @@
 package embedding
 
 import (
+	"strconv"
+	"time"
+
 	"github.com/go-i2p/go-datagrams"
 	"github.com/go-i2p/logger"
 
@@ -201,7 +204,7 @@ func createStreamManagerCallback(
 
 		switch sess.Style() {
 		case session.StyleStream:
-			if streamManager := newStreamManager(deps, i2cpSess, sess.ID()); streamManager != nil {
+			if streamManager := newStreamManager(deps, i2cpSess, sess); streamManager != nil {
 				wireStreamManager(deps, streamManager, sess, connector, acceptor, forwarder)
 			}
 		case session.StyleDatagram, session.StyleRaw, session.StyleDatagram2, session.StyleDatagram3:
@@ -214,7 +217,8 @@ func createStreamManagerCallback(
 
 // newStreamManager creates the StreamManager of an I2CP session. There must be
 // only one, as it answers packets of streams it doesn't know with a reset.
-func newStreamManager(deps *Dependencies, i2cpSess *i2cp.I2CPSession, sessionID string) *gostreaming.StreamManager {
+func newStreamManager(deps *Dependencies, i2cpSess *i2cp.I2CPSession, sess session.Session) *gostreaming.StreamManager {
+	sessionID := sess.ID()
 	underlyingSession := i2cpSess.Session()
 	underlyingClient := i2cpSess.I2CPClient()
 	if underlyingSession == nil || underlyingClient == nil {
@@ -227,8 +231,24 @@ func newStreamManager(deps *Dependencies, i2cpSess *i2cp.I2CPSession, sessionID 
 		deps.Logger.WithFields(logger.Fields{"pkg": "embedding", "func": "newStreamManager", "sessionID": sessionID}).WithError(err).Warn("Failed to create StreamManager from session")
 		return nil
 	}
+	streamManager.SetConnectDelay(connectDelay(sess))
 	i2cpSess.SetStreamCallbacks(streamManager.GetSessionCallbacks())
 	return streamManager
+}
+
+// connectDelay returns the i2p.streaming.connectDelay option of a session, which
+// is in milliseconds. If it is set, STREAM CONNECT succeeds at once, and the
+// first data the client sends goes out along with the connection request.
+func connectDelay(sess session.Session) time.Duration {
+	configured, ok := sess.(interface{ Config() *session.SessionConfig })
+	if !ok || configured.Config() == nil {
+		return 0
+	}
+	ms, err := strconv.Atoi(configured.Config().I2CPOptions["i2p.streaming.connectDelay"])
+	if err != nil || ms < 0 {
+		return 0
+	}
+	return time.Duration(ms) * time.Millisecond
 }
 
 // wireStreamManager registers the StreamManager for a STREAM session.
@@ -308,7 +328,7 @@ func wirePrimarySession(
 		switch sub.Style() {
 		case session.StyleStream:
 			if streamManager == nil {
-				streamManager = newStreamManager(deps, i2cpSess, sess.ID())
+				streamManager = newStreamManager(deps, i2cpSess, sess)
 			}
 			if streamManager != nil {
 				wireStreamManager(deps, streamManager, sub, connector, acceptor, forwarder)

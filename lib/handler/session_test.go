@@ -1136,6 +1136,7 @@ func TestIsI2CPOption(t *testing.T) {
 		{"streaming.maxConnsPerMinute", true},
 		{"streaming.initialAckDelay", true},
 		{"streaming.maxWindowSize", true},
+		{"i2p.streaming.connectDelay", true},
 		// inbound.* options
 		{"inbound.quantity", true},
 		{"inbound.length", true},
