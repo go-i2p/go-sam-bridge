@@ -395,8 +395,13 @@ func (c *Client) CreateSessionForSAM(ctx context.Context, samSessionID string, c
 // closed together with the session.
 func (c *Client) createSessionWithConnection(ctx context.Context, samSessionID string, config *SessionConfig) (*I2CPSession, error) {
 	conn := NewClient(c.config)
+	done := make(chan struct{})
+	end := sync.OnceFunc(func() {
+		c.UnregisterSession(samSessionID)
+		close(done)
+	})
 	conn.SetCallbacks(&ClientCallbacks{
-		OnDisconnected: func(error) { c.UnregisterSession(samSessionID) },
+		OnDisconnected: func(error) { end() },
 	})
 	if err := conn.Connect(ctx); err != nil {
 		return nil, err
@@ -408,8 +413,9 @@ func (c *Client) createSessionWithConnection(ctx context.Context, samSessionID s
 	}
 
 	sess.mu.Lock()
+	sess.done = done
 	sess.onClose = func() {
-		c.UnregisterSession(samSessionID)
+		end()
 		_ = conn.Close()
 	}
 	sess.mu.Unlock()
