@@ -1,9 +1,12 @@
 package i2cp
 
 import (
+	"errors"
 	"testing"
 
 	go_i2cp "github.com/go-i2p/go-i2cp"
+
+	"github.com/go-i2p/go-sam-bridge/lib/destination"
 )
 
 func TestDefaultSessionConfig(t *testing.T) {
@@ -39,6 +42,45 @@ func TestDefaultSessionConfig(t *testing.T) {
 
 	if !config.FastReceive {
 		t.Error("expected fast receive to be enabled by default")
+	}
+}
+
+// TestParseExistingDestination verifies that a session gets the destination that
+// the SAM client asked for, not just any destination.
+func TestParseExistingDestination(t *testing.T) {
+	manager := destination.NewManager()
+	dest, keys, err := manager.Generate(destination.SigTypeEd25519)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want, err := manager.EncodePublic(dest)
+	if err != nil {
+		t.Fatal(err)
+	}
+	data, err := dest.Bytes()
+	if err != nil {
+		t.Fatal(err)
+	}
+	full := append(data, keys...)
+
+	// Other routers store Ed25519 private keys without the public key.
+	for name, input := range map[string][]byte{"seed and public key": full, "seed": full[:len(full)-32]} {
+		got, err := parseExistingDestination(input)
+		if err != nil {
+			t.Fatalf("%s: %v", name, err)
+		}
+		if got.Base64() != want {
+			t.Errorf("%s: got destination %s, want %s", name, got.Base64(), want)
+		}
+	}
+
+	if _, err := parseExistingDestination(data); err == nil {
+		t.Error("expected an error without private keys")
+	}
+
+	full[len(data)-1] = destination.EncTypeECIES_X25519
+	if _, err := parseExistingDestination(full); !errors.Is(err, errEncryptionType) {
+		t.Errorf("got error %v for a key of an earlier version, want %v", err, errEncryptionType)
 	}
 }
 

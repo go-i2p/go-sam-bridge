@@ -116,6 +116,11 @@ func (h *SessionHandler) handleCreate(ctx *Context, cmd *protocol.Command) (*pro
 		return sessionError(err.Error()), nil
 	}
 
+	config.ExistingDestination, err = destination.Base64Decode(privKeyBase64)
+	if err != nil {
+		return sessionInvalidKey(err.Error()), nil
+	}
+
 	// Create the session based on style
 	newSession, err := h.createSession(id, style, dest, ctx.Conn, config, cmd)
 	if err != nil {

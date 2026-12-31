@@ -3,11 +3,15 @@ package i2cp
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"sync"
 	"time"
 
+	commondest "github.com/go-i2p/common/destination"
 	go_i2cp "github.com/go-i2p/go-i2cp"
+
+	"github.com/go-i2p/go-sam-bridge/lib/destination"
 )
 
 // I2CPSession wraps a go-i2cp Session to provide SAM-specific functionality.
@@ -98,8 +102,8 @@ type SessionConfig struct {
 	// CloseIdleTime closes session after idle (seconds, 0 = disabled).
 	CloseIdleTime int
 
-	// ExistingDestination is an existing private key to use.
-	// If nil, a new transient destination is generated.
+	// ExistingDestination is an existing destination to use, followed by its
+	// private keys. If nil, a new transient destination is generated.
 	ExistingDestination []byte
 }
 
@@ -176,6 +180,18 @@ func (c *Client) CreateSession(ctx context.Context, samSessionID string, config 
 	i2cpSession := go_i2cp.NewSession(i2cpClient, callbacks)
 	sess.session = i2cpSession
 
+	if config.ExistingDestination != nil {
+		dest, err := parseExistingDestination(config.ExistingDestination)
+		switch {
+		case errors.Is(err, errEncryptionType):
+			log.WithField("session", samSessionID).Warn("Using a new destination: other routers don't answer the one of this key, please create a new key")
+		case err != nil:
+			return nil, fmt.Errorf("invalid destination: %w", err)
+		default:
+			i2cpSession.Config().SetDestination(dest)
+		}
+	}
+
 	// Configure session properties via the session's config
 	sess.applyConfig(config)
 
@@ -204,6 +220,27 @@ func (c *Client) CreateSession(ctx context.Context, samSessionID string, config 
 	c.RegisterSession(samSessionID, sess)
 
 	return sess, nil
+}
+
+// errEncryptionType is the error for keys from earlier versions of DEST GENERATE,
+// with an encryption type in the destination that other routers don't answer.
+var errEncryptionType = errors.New("unsupported encryption type in the destination")
+
+// parseExistingDestination reads a destination and its private keys, in the
+// format of SAM private key files.
+func parseExistingDestination(data []byte) (*go_i2cp.Destination, error) {
+	dest, keys, err := commondest.ReadDestination(data)
+	if err != nil {
+		return nil, err
+	}
+	if dest.KeyCertificate.PublicKeyType() != destination.EncTypeElGamal {
+		return nil, errEncryptionType
+	}
+	const encryptionKeySize = 256
+	if len(keys) < encryptionKeySize {
+		return nil, fmt.Errorf("private keys are too short: %d bytes", len(keys))
+	}
+	return go_i2cp.NewDestinationFromKeys(data[:len(data)-len(keys)], keys[encryptionKeySize:], go_i2cp.NewCrypto())
 }
 
 // applyConfig applies the SessionConfig to the go-i2cp session's config.
