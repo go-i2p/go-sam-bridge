@@ -201,8 +201,10 @@ func (h *SessionHandler) setupI2CPSession(ctx *Context, id string, config *sessi
 	}
 
 	// Associate I2CP session with the SAM session
-	if baseSession, ok := newSession.(*session.BaseSession); ok {
-		baseSession.SetI2CPSession(handle)
+	if s, ok := newSession.(interface {
+		SetI2CPHandle(session.I2CPSessionHandle)
+	}); ok {
+		s.SetI2CPHandle(handle)
 	}
 
 	// Wait for tunnels to be built before returning success
