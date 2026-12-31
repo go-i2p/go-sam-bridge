@@ -176,11 +176,12 @@ func isStandardSAMOption(key string) bool {
 }
 
 // isI2CPOption returns true if the option should be passed through to I2CP.
-// This includes i2cp.*, streaming.*, inbound.*, outbound.*, and sam.* options
+// This includes i2cp.*, streaming.*, i2p.streaming.*, inbound.*, outbound.*, and sam.* options
 // per SAMv3.md specification.
 func isI2CPOption(key string) bool {
 	return strings.HasPrefix(key, "i2cp.") ||
 		strings.HasPrefix(key, "streaming.") ||
+		strings.HasPrefix(key, "i2p.streaming.") ||
 		strings.HasPrefix(key, "inbound.") ||
 		strings.HasPrefix(key, "outbound.") ||
 		strings.HasPrefix(key, "sam.")
