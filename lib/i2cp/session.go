@@ -3,11 +3,14 @@ package i2cp
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"sync"
 	"time"
 
 	go_i2cp "github.com/go-i2p/go-i2cp"
+
+	"github.com/go-i2p/go-sam-bridge/lib/handler"
 )
 
 // I2CPSession wraps a go-i2cp Session to provide SAM-specific functionality.
@@ -59,6 +62,10 @@ type I2CPSession struct {
 
 	// tunnelReadyOnce ensures tunnelReady is only closed once.
 	tunnelReadyOnce sync.Once
+
+	// refused is closed when the router refuses the session.
+	refused     chan struct{}
+	refusedOnce sync.Once
 
 	// pendingLookups tracks pending async destination lookups by address.
 	// Each entry is a list of channels waiting for the result.
@@ -166,6 +173,7 @@ func (c *Client) CreateSession(ctx context.Context, samSessionID string, config 
 		samSessionID: samSessionID,
 		created:      time.Now(),
 		tunnelReady:  make(chan struct{}),
+		refused:      make(chan struct{}),
 	}
 
 	// Set up session callbacks - match go-i2cp SessionCallbacks signature
@@ -278,13 +286,16 @@ func (sess *I2CPSession) Close() error {
 	select {
 	case <-done:
 		lost = true
+	case <-sess.refused:
+		lost = onClose != nil
 	default:
 	}
 
 	if lost {
-		// Don't wait for an answer of the router, it can't be read any more.
+		// Don't wait for an answer of the router: it can't be read any more, or
+		// the router doesn't have the session.
 		go func() {
-			defer onClose()
+			onClose()
 			_ = session.Close()
 		}()
 	} else if onClose != nil {
@@ -438,6 +449,9 @@ func (sess *I2CPSession) onStatus(session *go_i2cp.Session, status go_i2cp.Sessi
 	if status == go_i2cp.I2CP_SESSION_STATUS_CREATED || status == go_i2cp.I2CP_SESSION_STATUS_UPDATED {
 		sess.signalTunnelReady()
 	}
+	if sess.refused != nil && (status == go_i2cp.I2CP_SESSION_STATUS_REFUSED || status == go_i2cp.I2CP_SESSION_STATUS_INVALID) {
+		sess.refusedOnce.Do(func() { close(sess.refused) })
+	}
 }
 
 // signalTunnelReady signals that tunnels are ready.
@@ -453,7 +467,8 @@ func (sess *I2CPSession) signalTunnelReady() {
 }
 
 // WaitForTunnels blocks until tunnels are built or context is cancelled.
-// Returns nil when tunnels are ready, or context error on timeout/cancellation.
+// Returns nil when tunnels are ready, context error on timeout/cancellation, or
+// an error at once if the router refuses the session or closes the connection.
 //
 // Per SAMv3.md: "the router builds tunnels before responding with SESSION STATUS.
 // This could take several seconds."
@@ -462,6 +477,10 @@ func (sess *I2CPSession) WaitForTunnels(ctx context.Context) error {
 	select {
 	case <-sess.tunnelReady:
 		return nil
+	case <-sess.refused:
+		return errors.New("the router refused the session")
+	case <-sess.Done():
+		return errors.New("the router connection was closed")
 	case <-ctx.Done():
 		return ctx.Err()
 	}
@@ -564,6 +583,9 @@ func (sess *I2CPSession) LookupDestinationSync(ctx context.Context, name string,
 	select {
 	case dest := <-resultCh:
 		return dest, nil
+	case <-sess.Done():
+		sess.removePendingLookup(name, resultCh)
+		return nil, fmt.Errorf("%w: connection lost during lookup of %s", handler.ErrRouterNotReady, name)
 	case <-ctx.Done():
 		sess.removePendingLookup(name, resultCh)
 		return nil, ctx.Err()

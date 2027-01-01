@@ -255,7 +255,8 @@ func (a *ClientDestinationResolverAdapter) Resolve(ctx context.Context, name str
 func (a *ClientDestinationResolverAdapter) waitForSession(ctx context.Context, name string) (*I2CPSession, error) {
 	// Without a router connection no session can appear, and waiting would
 	// just stall the request. Report the retryable condition immediately.
-	if !a.client.IsConnected() {
+	// A session that is there has a connection of its own.
+	if a.activeSession() == nil && !a.client.IsConnected() {
 		return nil, fmt.Errorf("%w: not connected to I2P router for lookup of %s", handler.ErrRouterNotReady, name)
 	}
 

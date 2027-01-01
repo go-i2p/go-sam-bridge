@@ -113,6 +113,13 @@ func (b *BaseSession) Activate() bool {
 	return true
 }
 
+// ReleaseControlConn makes Close leave the control socket open.
+func (b *BaseSession) ReleaseControlConn() {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.controlConn = nil
+}
+
 // Close terminates the session and releases all resources.
 // Close is safe to call multiple times; subsequent calls are no-ops.
 // Implements the Session interface Close method.

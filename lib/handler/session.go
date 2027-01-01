@@ -190,13 +190,13 @@ func (h *SessionHandler) parseCreateDestination(cmd *protocol.Command) (*session
 
 // setupI2CPSession creates I2CP session and waits for tunnels if provider is set.
 func (h *SessionHandler) setupI2CPSession(ctx *Context, id string, config *session.SessionConfig, newSession session.Session) (session.I2CPSessionHandle, *protocol.Response) {
-	if h.i2cpProvider == nil || !h.i2cpProvider.IsConnected() {
+	if h.i2cpProvider == nil {
 		return nil, nil
 	}
 
 	handle, err := h.createI2CPSession(ctx.Ctx, id, config)
 	if err != nil {
-		newSession.Close()
+		discardSession(newSession)
 		return nil, sessionI2PError(fmt.Sprintf("failed to create I2P session: %v", err))
 	}
 
@@ -210,10 +210,19 @@ func (h *SessionHandler) setupI2CPSession(ctx *Context, id string, config *sessi
 	defer cancel()
 
 	if err := handle.WaitForTunnels(tunnelCtx); err != nil {
-		newSession.Close()
+		discardSession(newSession)
 		return nil, sessionI2PError(fmt.Sprintf("tunnel build failed: %v", err))
 	}
 	return handle, nil
+}
+
+// discardSession closes a session that could not be created. The connection
+// stays open, the client still has to get the answer.
+func discardSession(s session.Session) {
+	if s, ok := s.(interface{ ReleaseControlConn() }); ok {
+		s.ReleaseControlConn()
+	}
+	_ = s.Close()
 }
 
 // registerAndFinalizeSession registers the session and binds it to the context.
@@ -821,9 +830,6 @@ func sessionI2PError(msg string) *protocol.Response {
 func (h *SessionHandler) createI2CPSession(ctx context.Context, sessionID string, config *session.SessionConfig) (session.I2CPSessionHandle, error) {
 	if h.i2cpProvider == nil {
 		return nil, fmt.Errorf("no I2CP provider configured")
-	}
-	if !h.i2cpProvider.IsConnected() {
-		return nil, fmt.Errorf("I2CP provider not connected")
 	}
 	return h.i2cpProvider.CreateSessionForSAM(ctx, sessionID, config)
 }

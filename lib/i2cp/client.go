@@ -54,7 +54,15 @@ type Client struct {
 	// ioCancel cancels the background ProcessIO pump goroutine.
 	// Guarded by mu.
 	ioCancel context.CancelFunc
+
+	// life ends with Close, which also ends the creation of sessions.
+	// Guarded by mu.
+	life    context.Context
+	endLife context.CancelFunc
 }
+
+// errClientClosed is returned for sessions that are created during or after Close.
+var errClientClosed = errors.New("I2CP client is closed")
 
 // ClientConfig holds configuration for connecting to the I2P router.
 type ClientConfig struct {
@@ -112,9 +120,12 @@ func NewClient(config *ClientConfig) *Client {
 		config = DefaultClientConfig()
 	}
 
+	life, endLife := context.WithCancel(context.Background())
 	return &Client{
 		config:   config,
 		sessions: make(map[string]*I2CPSession),
+		life:     life,
+		endLife:  endLife,
 	}
 }
 
@@ -217,6 +228,9 @@ func (c *Client) Connect(ctx context.Context) error {
 
 	c.i2cpClient = i2cpClient
 	c.connected = true
+	if c.life.Err() != nil {
+		c.life, c.endLife = context.WithCancel(context.Background())
+	}
 
 	log.WithFields(logger.Fields{"pkg": "i2cp", "func": "Client.Connect", "addr": c.config.RouterAddr}).Info("Connected to I2P router")
 
@@ -227,11 +241,9 @@ func (c *Client) Connect(ctx context.Context) error {
 // Safe to call multiple times.
 func (c *Client) Close() error {
 	c.mu.Lock()
-	if !c.connected {
-		c.mu.Unlock()
-		return nil
-	}
+	// Sessions have connections of their own, so there can be some without c.connected
 	c.connected = false
+	c.endLife()
 	sessions := c.sessions
 	c.sessions = make(map[string]*I2CPSession)
 	c.mu.Unlock()
@@ -392,12 +404,28 @@ func (c *Client) CreateSessionForSAM(ctx context.Context, samSessionID string, c
 }
 
 // createSessionWithConnection creates a session on a new connection, which is
-// closed together with the session.
+// closed together with the session. It doesn't need the connection of c, which
+// the router may have closed since.
 func (c *Client) createSessionWithConnection(ctx context.Context, samSessionID string, config *SessionConfig) (*I2CPSession, error) {
+	c.mu.RLock()
+	life := c.life
+	c.mu.RUnlock()
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	defer context.AfterFunc(life, cancel)()
+
 	conn := NewClient(c.config)
 	done := make(chan struct{})
+	ended := false              // guarded by c.mu
+	var registered *I2CPSession // guarded by c.mu
 	end := sync.OnceFunc(func() {
-		c.UnregisterSession(samSessionID)
+		c.mu.Lock()
+		defer c.mu.Unlock()
+		// A newer session can have the same ID by now
+		if registered != nil && c.sessions[samSessionID] == registered {
+			delete(c.sessions, samSessionID)
+		}
+		ended = true
 		close(done)
 	})
 	conn.SetCallbacks(&ClientCallbacks{
@@ -419,7 +447,18 @@ func (c *Client) createSessionWithConnection(ctx context.Context, samSessionID s
 		_ = conn.Close()
 	}
 	sess.mu.Unlock()
-	c.RegisterSession(samSessionID, sess)
+
+	c.mu.Lock()
+	closed := life.Err() != nil
+	if !closed && !ended {
+		registered = sess
+		c.sessions[samSessionID] = sess
+	}
+	c.mu.Unlock()
+	if closed {
+		_ = sess.Close()
+		return nil, errClientClosed
+	}
 	return sess, nil
 }
 
