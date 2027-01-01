@@ -7,6 +7,7 @@ import (
 	"net"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/go-i2p/go-sam-bridge/lib/session"
 )
@@ -291,6 +292,40 @@ func TestStreamingForwarder_Forward(t *testing.T) {
 			t.Error("Expected error for unregistered session")
 		}
 	})
+}
+
+// closableManager returns listeners that can be closed.
+type closableManager struct{ mockStreamManager }
+
+func (m *closableManager) Listen(uint16, int) (net.Listener, error) {
+	return net.Listen("tcp", "127.0.0.1:0")
+}
+
+// TestStreamingForwarder_ForwardAgain verifies that a session can forward again
+// after the client closed the socket of its STREAM FORWARD.
+func TestStreamingForwarder_ForwardAgain(t *testing.T) {
+	forwarder := NewStreamingForwarder()
+	forwarder.RegisterManager("test-session", &closableManager{})
+	sess := &streamMockSession{id: "test-session", style: session.StyleStream}
+
+	listener, err := forwarder.Forward(sess, "127.0.0.1", 8080, false)
+	if err != nil {
+		t.Fatalf("Forward failed: %v", err)
+	}
+	ctx := &Context{}
+	ctx.AddForwardListener(listener)
+	ctx.CloseForwardListeners()
+
+	for deadline := time.Now().Add(2 * time.Second); ; time.Sleep(time.Millisecond) {
+		listener, err = forwarder.Forward(sess, "127.0.0.1", 8080, false)
+		if err == nil {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("Forward failed after the first one ended: %v", err)
+		}
+	}
+	_ = listener.Close()
 }
 
 // TestIsHostnameOrB32 tests the hostname/b32 detection.
