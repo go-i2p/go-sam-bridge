@@ -19,6 +19,8 @@ type fakeRouter struct {
 	// sessionStatusDelay is how long to wait after receiving CreateSession
 	// before sending the SessionStatus response.
 	sessionStatusDelay time.Duration
+	// afterCreated runs once the session is created, if set.
+	afterCreated func(net.Conn)
 }
 
 func newFakeRouter(t *testing.T) *fakeRouter {
@@ -103,6 +105,9 @@ func (r *fakeRouter) handle(conn net.Conn) {
 		status := []byte{0, 0, 0, 3, 20, 0x00, 0x2a, 1}
 		if _, err := conn.Write(status); err != nil {
 			return
+		}
+		if r.afterCreated != nil {
+			r.afterCreated(conn)
 		}
 		return
 	}

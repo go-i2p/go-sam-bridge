@@ -198,9 +198,9 @@ func (c *Client) Connect(ctx context.Context) error {
 		c.mu.Unlock()
 
 		for {
+			// ProcessIO waits up to 100 ms for a message by itself
 			err := i2cpClient.ProcessIO(ctx)
 			if err == nil {
-				time.Sleep(100 * time.Millisecond)
 				continue
 			}
 			// Stop cleanly when the client is closed or the context is
