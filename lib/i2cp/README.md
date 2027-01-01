@@ -619,6 +619,14 @@ func (sess *I2CPSession) DestinationBase64() string
 DestinationBase64 returns the base64-encoded destination. Implements
 session.I2CPSessionHandle interface.
 
+#### func (*I2CPSession) Done
+
+```go
+func (sess *I2CPSession) Done() <-chan struct{}
+```
+Done returns a channel that is closed when the session is closed or loses its
+connection to the router. It is nil for sessions that share a connection.
+
 #### func (*I2CPSession) I2CPClient
 
 ```go

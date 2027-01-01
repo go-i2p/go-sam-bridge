@@ -248,6 +248,15 @@ func createHandlerRegistrar(i2cpClient *i2cp.Client) embedding.HandlerRegistrarF
 
 		// Set session created callback for StreamManager wiring
 		sessionHandler.SetSessionCreatedCallback(func(sess session.Session, i2cpHandle session.I2CPSessionHandle) {
+			// Close the control socket when the router connection is lost, so that the
+			// client knows that it needs a new session.
+			if i2cpSess, ok := i2cpHandle.(*i2cp.I2CPSession); ok && i2cpSess.Done() != nil {
+				go func() {
+					<-i2cpSess.Done()
+					_ = sess.Close()
+				}()
+			}
+
 			if sess.Style() != session.StyleStream || i2cpHandle == nil {
 				return
 			}
@@ -280,6 +289,12 @@ func createHandlerRegistrar(i2cpClient *i2cp.Client) embedding.HandlerRegistrarF
 			streamConnector.RegisterManager(sess.ID(), adapter)
 			streamAcceptor.RegisterManager(sess.ID(), adapter)
 			streamForwarder.RegisterManager(sess.ID(), adapter)
+			if i2cpSess.Done() != nil {
+				go func() {
+					<-i2cpSess.Done()
+					_ = streamManager.Close()
+				}()
+			}
 
 			log.WithFields(logger.Fields{"pkg": pkg, "func": fn, "sessionID": sess.ID()}).Debug("Registered StreamManager for STREAM session")
 		})
