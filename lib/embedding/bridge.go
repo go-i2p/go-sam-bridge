@@ -2,8 +2,10 @@ package embedding
 
 import (
 	"context"
+	"crypto/tls"
 	"errors"
 	"fmt"
+	"net"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -307,33 +309,25 @@ func (b *Bridge) startTCPServer() error {
 	// already manages UDP on the datagram port (avoids double-bind).
 	b.server.Config().DatagramPort = 0
 
-	startErrCh := make(chan error, 1)
-	go b.runServer(startErrCh)
-
-	select {
-	case err := <-startErrCh:
-		if err != nil {
+	listener := b.config.Listener
+	if listener == nil {
+		var err error
+		if listener, err = net.Listen("tcp", b.server.Config().ListenAddr); err != nil {
 			return fmt.Errorf("server failed to start: %w", err)
 		}
-	case <-time.After(100 * time.Millisecond):
-		// No immediate error — listener is accepting connections.
+		if tlsConfig := b.server.Config().TLSConfig; tlsConfig != nil {
+			listener = tls.NewListener(listener, tlsConfig)
+		}
 	}
 
+	// The port is open, so clients can connect from now on.
+	b.server.SetListener(listener)
+	go b.runServer(listener)
 	return nil
 }
 
-func (b *Bridge) runServer(startErrCh chan<- error) {
-	var err error
-	if b.config.Listener != nil {
-		err = b.server.Serve(b.config.Listener)
-	} else {
-		err = b.server.ListenAndServe()
-	}
-
-	select {
-	case startErrCh <- err:
-	default:
-	}
+func (b *Bridge) runServer(listener net.Listener) {
+	err := b.server.Serve(listener)
 
 	b.mu.Lock()
 	b.err = err

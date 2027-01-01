@@ -128,12 +128,18 @@ func (s *Server) stopUDPListener() {
 	}
 }
 
+// SetListener tells the server its listener before Serve runs, so that Addr and
+// Close work from then on.
+func (s *Server) SetListener(listener net.Listener) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.listener = listener
+}
+
 // Serve accepts connections on the listener and handles them.
 // This method blocks until the server is closed.
 func (s *Server) Serve(listener net.Listener) error {
-	s.mu.Lock()
-	s.listener = listener
-	s.mu.Unlock()
+	s.SetListener(listener)
 
 	for {
 		conn, err := listener.Accept()
